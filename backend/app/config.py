@@ -8,35 +8,47 @@ ASSETS_DIR = BASE_DIR / "assets"
 FONT_PATH = ASSETS_DIR / "fonts" / "NotoSansSC-VF.ttf"
 SEED_DIR = Path(__file__).resolve().parent / "seed"
 
-STORAGE_SUBDIRS = ["uploads", "keyframes", "videos", "audio", "overlays", "previews", "exports", "cache", "covers"]
+STORAGE_SUBDIRS = [
+    "uploads", "keyframes", "videos", "audio", "overlays", "previews", "exports", "cache", "covers",
+    "archive/llm", "archive/images", "archive/videos", "archive/video_tasks", "archive/audio", "archive/exports",
+]
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=BASE_DIR / ".env", env_file_encoding="utf-8", extra="ignore")
 
-    # Provider switches: mock | ark (tts: mock | edge | volc)
-    llm_provider: str = "mock"
-    image_provider: str = "mock"
-    video_provider: str = "mock"
-    tts_provider: str = "edge"
+    # Provider switches (fallback defaults when model_settings.json is absent)
+    llm_provider: str = "siliconflow"
+    image_provider: str = "ark_plan"
+    video_provider: str = "ark_plan"
+    tts_provider: str = "siliconflow"
 
-    # Volcengine Ark (OpenAI-compatible base)
+    # SiliconFlow (OpenAI-compatible LLM / VLM / CosyVoice2 TTS)
+    siliconflow_api_key: str = ""
+    siliconflow_base_url: str = "https://api.siliconflow.cn/v1"
+
+    # Volcengine Ark Agent Plan (Personal Edition exclusive API Key)
+    ark_agent_plan_api_key: str = ""
+    ark_agent_plan_base_url: str = "https://ark.cn-beijing.volces.com/api/plan/v3"
+
+    # Volcengine Ark Pay-as-you-go (standard /api/v3)
     ark_api_key: str = ""
     ark_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"
-    ark_llm_model: str = ""      # e.g. doubao-seed-1-6-250615 or an endpoint id (ep-xxx)
+    ark_llm_model: str = ""      # e.g. doubao-seed-2.1-pro or an endpoint id (ep-xxx)
     ark_vlm_model: str = ""      # vision-capable model; falls back to ark_llm_model
-    ark_image_model: str = ""    # e.g. doubao-seedream-4-0-250828
-    ark_video_model: str = ""    # e.g. doubao-seedance-1-0-pro-250528
-    ark_video_resolution: str = "1080p"
-    ark_video_supports_last_frame: bool = False
-    ark_video_int_duration: bool = False  # True if model accepts 3/4/5s directly
+    ark_image_model: str = "doubao-seedream-5.5"
+    ark_video_model: str = "doubao-seedance-2.5-flash"
+    ark_video_resolution: str = "720p"
+    ark_video_supports_last_frame: bool = True
+    ark_video_int_duration: bool = True  # True if model accepts 3/4/5s directly
 
-    # Volcengine (Doubao) TTS
+    # Volcengine (Doubao) TTS & Edge TTS
     volc_tts_appid: str = ""
     volc_tts_token: str = ""
     volc_tts_cluster: str = "volcano_tts"
     volc_tts_voice: str = "zh_female_wanwanxiaohe_moon_bigtts"
     edge_tts_voice: str = "zh-CN-XiaoxiaoNeural"
+    kaikou_audio_polish: bool = True
 
     video_concurrency: int = 2
     image_concurrency: int = 3

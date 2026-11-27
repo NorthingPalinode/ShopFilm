@@ -18,6 +18,7 @@ from ..config import STORAGE_DIR, settings
 from ..db import session_scope
 from ..models import CreativeBrief, ExportJob, GenerationTask, MediaAsset, Project, Shot, now
 from . import director
+from .archive import archive_media
 from .media import abs_path, register_asset, short_hash
 from .overlay import ensure_overlay
 from .providers import get_image_provider, get_tts_provider, get_video_provider
@@ -182,13 +183,19 @@ class Worker:
                 if not text:
                     shot.tts_asset_id, shot.tts_text = None, ""
                     continue
-                if shot.tts_asset_id and shot.tts_text == text and abs_path(db.get(MediaAsset, shot.tts_asset_id)).exists():
+                existing_asset = db.get(MediaAsset, shot.tts_asset_id) if shot.tts_asset_id else None
+                if (
+                    existing_asset
+                    and shot.tts_text == text
+                    and existing_asset.source_provider == provider.cache_key
+                    and abs_path(existing_asset).exists()
+                ):
                     continue
-            base = STORAGE_DIR / "audio" / f"{sid}_{short_hash(text, provider.name)}"
+            base = STORAGE_DIR / "audio" / f"{sid}_{short_hash(text, provider.cache_key)}"
             out = await provider.synth(text, base)
             with session_scope() as db:
                 shot = db.get(Shot, sid)
-                asset = register_asset(db, project_id, "tts_audio", out, provider.name, provider.is_mock)
+                asset = register_asset(db, project_id, "tts_audio", out, provider.cache_key, provider.is_mock)
                 shot.tts_asset_id, shot.tts_text = asset.id, text
 
     async def _run_job(self, job_id: str):
@@ -215,6 +222,19 @@ class Worker:
                     else:
                         out = STORAGE_DIR / "exports" / f"ShopFilm_{project.id[:6]}_{stamp}{'_MOCK' if any_mock else ''}.mp4"
                 result = await asyncio.to_thread(render, segments, bgm, kind, out)
+                if kind == "export":
+                    archive_media(
+                        "exports",
+                        result.path,
+                        meta={
+                            "project_id": job.project_id,
+                            "export_job_id": job_id,
+                            "duration_sec": result.duration,
+                            "warnings": result.warnings,
+                            "is_mock": result.is_mock,
+                        },
+                        tag=result.path.stem,
+                    )
                 with session_scope() as db:
                     job = db.get(ExportJob, job_id)
                     asset = register_asset(db, job.project_id, f"{kind}_mp4" if kind == "preview" else "export_mp4",

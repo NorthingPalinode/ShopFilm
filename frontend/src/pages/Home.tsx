@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock, Film, Info, Plus, Sparkles, Trash2 } from "lucide-react";
+import { Clock, Film, Info, Plus, SlidersHorizontal, Sparkles, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AboutDialog } from "../components/AboutDialog";
 import { Brand } from "../components/Brand";
+import { ModelSettingsModal } from "../components/ModelSettingsModal";
 import { Badge, Button, Card, errMsg, toast } from "../components/ui";
 import { api } from "../lib/api";
 
@@ -20,6 +21,7 @@ export default function Home() {
   const nav = useNavigate();
   const qc = useQueryClient();
   const [about, setAbout] = useState(false);
+  const [modelsOpen, setModelsOpen] = useState(false);
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.listProjects });
 
   const create = useMutation({
@@ -45,9 +47,14 @@ export default function Home() {
     <div className="min-h-screen">
       <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
         <Brand />
-        <Button variant="ghost" size="sm" icon={<Info className="size-4" />} onClick={() => setAbout(true)}>
-          模型与素材说明
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" icon={<SlidersHorizontal className="size-4" />} onClick={() => setModelsOpen(true)}>
+            模型配置
+          </Button>
+          <Button variant="ghost" size="sm" icon={<Info className="size-4" />} onClick={() => setAbout(true)}>
+            模型与素材说明
+          </Button>
+        </div>
       </header>
 
       <section className="mx-auto max-w-6xl px-6 pb-10 pt-8">
@@ -126,6 +133,7 @@ export default function Home() {
         )}
       </section>
       <AboutDialog open={about} onClose={() => setAbout(false)} />
+      <ModelSettingsModal open={modelsOpen} onClose={() => setModelsOpen(false)} />
     </div>
   );
 }

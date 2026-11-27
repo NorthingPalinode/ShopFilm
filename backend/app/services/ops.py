@@ -324,7 +324,7 @@ def render_signature(db: Session, p: Project) -> str:
     for s in project_shots(db, p):
         v = active_video_asset(db, s)
         parts.append([v.id if v else s.keyframe_asset_id, s.duration_sec, s.narration_text])
-    return short_hash(parts, p.bgm_id, get_tts_provider().name)
+    return short_hash(parts, p.bgm_id, get_tts_provider().cache_key)
 
 
 def enqueue_render(db: Session, p: Project, kind: str, confirmations: dict | None = None) -> ExportJob:

@@ -12,8 +12,9 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from ..config import SEED_DIR, settings
-from .providers.llm import ark_json
+from ..config import SEED_DIR
+from .providers import get_llm_profile
+from .providers.llm import llm_json
 
 DEMO = json.loads((SEED_DIR / "demo_product.json").read_text(encoding="utf-8"))
 
@@ -154,8 +155,9 @@ def brief_dict(b) -> dict:
     }
 
 
-def _use_ark() -> bool:
-    return settings.llm_provider == "ark"
+def _use_real_llm() -> bool:
+    p = get_llm_profile()
+    return not p.is_mock and p.provider_type != "mock"
 
 
 FACT_RULES = (
@@ -163,12 +165,18 @@ FACT_RULES = (
     "不得使用广告法极限词（最好/最佳/第一/顶级/极致/唯一/全网最低等）；画面提示词中禁止出现文字、字幕、Logo。"
 )
 
+KAIKOU_SPOKEN_RULES = (
+    "【口播去AI味规则（参考开口Kaikou）】口播旁白必须像小店老板自然聊天一样说人话："
+    "句子说完整、多用常见双字词、长短句穿插、口语轻松自然；"
+    "严禁出现“甄选/臻享/匠心巨献/为您呈现/开启味蕾之旅/沉浸式体验”等书面硬广 AI 腔，成语俗语点到为止。"
+)
+
 
 # ================================================================ analyze
 async def analyze(raw_prompt: str, images: list[Path]) -> tuple[dict, dict]:
     """Returns (fields, field_sources). Price/promo come ONLY from raw_prompt."""
-    if _use_ark():
-        out = await ark_json(
+    if _use_real_llm():
+        out = await llm_json(
             AnalyzeOut,
             "你是小店商品资料整理助手。结合商家上传的商品图片和一句话需求，提取结构化商品资料。只输出 JSON。",
             f"商家一句话需求：{raw_prompt}\n"
@@ -176,6 +184,7 @@ async def analyze(raw_prompt: str, images: list[Path]) -> tuple[dict, dict]:
             "\"selling_points\":[3个以内的卖点，口语化、不夸大],\"ingredients\":[配料],"
             "\"visual_features\":从图片中看到的外观特征(杯型/颜色分层/装饰)}。不要输出价格和优惠。",
             images=images or None,
+            purpose="analyze_product",
         )
         fields = out.model_dump()
     else:
@@ -215,11 +224,11 @@ def _mock_analyze(raw: str) -> dict:
 # ================================================================ concepts
 async def generate_concepts(brief, platform: str, refine: str = "", previous: list | None = None) -> list[dict]:
     facts = json.dumps(brief_dict(brief), ensure_ascii=False)
-    if _use_ark():
+    if _use_real_llm():
         prev = ""
         if refine and previous:
             prev = "上一轮方案：" + "；".join(c.title for c in previous) + f"\n商家微调要求：{refine}\n"
-        out = await ark_json(
+        out = await llm_json(
             ConceptsOut,
             "你是服务小店的商业短视频导演。为商家生成 3 个差异化的竖屏短视频创意方向，第 1 个为推荐方案。" + FACT_RULES,
             f"锁定商品事实：{facts}\n发布平台：{platform}\n{prev}"
@@ -229,6 +238,7 @@ async def generate_concepts(brief, platform: str, refine: str = "", previous: li
             '"style_bible":{"palette":["#hex主色","#hex辅助色","#hex点缀色"],"lighting":"英文光影关键词",'
             '"camera":"英文镜头质感关键词","mood":"中文情绪","pace":"中文节奏","positive":"英文正向风格词",'
             '"negative":"英文负向词"},"audio_tone":"配音/音乐基调","director_rationale":"为什么推荐(面向老板的大白话)"}]}',
+            purpose="generate_concepts",
         )
         concepts = [c.model_dump() for c in out.concepts]
     else:
@@ -300,11 +310,12 @@ def _mock_concepts(brief, platform: str, refine: str) -> list[dict]:
 async def generate_storyboard(brief, concept) -> list[dict]:
     facts = json.dumps(brief_dict(brief), ensure_ascii=False)
     style = json.dumps(concept.style_bible, ensure_ascii=False)
-    if _use_ark():
-        out = await ark_json(
+    if _use_real_llm():
+        out = await llm_json(
             StoryboardOut,
             "你是商业短视频分镜导演，把创意拆成 4 个镜头（每镜 5 秒，共 20 秒），第 3 镜为成品高光(hero)，第 4 镜为收尾(outro)，前两镜为过程镜头(process)。"
-            + FACT_RULES,
+            + FACT_RULES
+            + KAIKOU_SPOKEN_RULES,
             f"锁定商品事实：{facts}\n创意：{concept.title}｜{concept.theme}｜钩子：{concept.hook}｜脚本：{concept.script_summary}\n"
             f"Style Bible：{style}\n"
             "每个镜头 narration_text（口播）与 subtitle_text（字幕）都不超过 18 个汉字；价格与优惠只在第 3、4 镜出现，且与锁定事实一致。"
@@ -315,6 +326,7 @@ async def generate_storyboard(brief, concept) -> list[dict]:
             '"camera_movement":"运镜","visual_description_zh":"画面说明","director_intent_zh":"为什么这样拍",'
             '"photo_elements_zh":"","ai_elements_zh":"","narration_text":"","subtitle_text":"","overlay_badge_text":"",'
             '"keyframe_prompt":"","video_prompt":""}]}',
+            purpose="generate_storyboard",
         )
         shots = [s.model_dump() for s in out.shots]
     else:
@@ -418,13 +430,14 @@ CHIP_MAP = {
 
 
 async def rewrite_video_prompt(shot, style: dict, feedback: str, chips: list[str]) -> tuple[str, str]:
-    if _use_ark():
-        out = await ark_json(
+    if _use_real_llm():
+        out = await llm_json(
             RewriteOut,
             "你是视频提示词优化助手。根据商家的中文修改意见，对原英文视频提示词做最小必要修改。" + FACT_RULES,
             f"镜头：{shot.title}｜{shot.visual_description_zh}\n原提示词：{shot.video_prompt}\n"
             f"Style Bible：{json.dumps(style, ensure_ascii=False)}\n快捷指令：{'、'.join(chips) or '无'}\n商家意见：{feedback or '无'}\n"
             '输出 JSON：{"video_prompt":"修改后的英文提示词","change_summary_zh":"用一两句大白话告诉老板这次改了什么"}',
+            purpose="rewrite_video_prompt",
         )
         return out.video_prompt, out.change_summary_zh
     add_en, add_zh = [], []

@@ -1,7 +1,9 @@
-# --- Confidential: competition brief, design docs & visual refs must never be published
+# --- Confidential: competition brief, design docs, research reports & visual refs must never be published
 *.pdf
 ShopFilm_AI_项目设计文档*.md
+GitHub技术调研与体验升级报告*.md
 视觉参考.png
+测试案例图*
 
 # --- Secrets
 .env

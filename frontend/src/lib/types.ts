@@ -110,6 +110,42 @@ export interface ProviderInfo {
   provider: string;
   model: string;
   is_mock: boolean;
+  profile_id?: string;
+}
+
+export type ModelSlot = "llm" | "image" | "video" | "tts";
+
+export interface ModelProfile {
+  id: string;
+  slot: ModelSlot;
+  label: string;
+  provider_type: string;
+  provider_label: string;
+  model: string;
+  vlm_model: string;
+  base_url: string;
+  env_key_name: string;
+  voice: string;
+  voice_reference_audio: string;
+  extra: Record<string, unknown>;
+  is_preset: boolean;
+  is_mock: boolean;
+  description: string;
+  has_api_key: boolean;
+  api_key_masked: string;
+  key_source: "custom" | "env" | "missing";
+}
+
+export interface ModelRegistryState {
+  active: Record<ModelSlot, string>;
+  slots: Record<ModelSlot, ModelProfile[]>;
+}
+
+export interface ArchiveSummary {
+  archive_dir: string;
+  total_files: number;
+  total_bytes: number;
+  categories: Record<string, { count: number; bytes: number }>;
 }
 
 export interface Autopilot {

@@ -1,4 +1,4 @@
-"""Keyframe image generation: reference image(s) -> 9:16 keyframe."""
+"""Keyframe image generation: reference image(s) -> 9:16 keyframe with permanent archiving."""
 from __future__ import annotations
 
 import asyncio
@@ -8,10 +8,11 @@ from pathlib import Path
 import httpx
 from PIL import Image, ImageDraw, ImageFilter
 
-from ...config import settings
+from ..archive import archive_media
 from ..fonts import font, wrap_text
 from ..media import fit_cover
-from .common import ark_headers, download, image_data_url
+from ..model_registry import ModelProfile, resolve_api_key
+from .common import download, image_data_url
 
 KEYFRAME_SIZE = (1080, 1920)
 
@@ -68,7 +69,6 @@ class MockImage(ImageProvider):
             with Image.open(refs[0]) as src:
                 src = src.convert("RGB")
                 if shot_type == "process":
-                    # macro-ish crop of the product photo, blurred backdrop
                     back = fit_cover(src, (W, H)).filter(ImageFilter.GaussianBlur(26))
                     bg = Image.blend(bg, back, 0.55)
                     crop_box = (src.width * 0.2, src.height * (0.25 + 0.1 * (idx % 2)), src.width * 0.8, src.height * (0.75 + 0.05 * (idx % 2)))
@@ -84,7 +84,7 @@ class MockImage(ImageProvider):
         f1, f2 = font(44, "bold"), font(30)
         lines = wrap_text(desc, f2, W - 160)[:3]
         box_h = 90 + 44 * len(lines)
-        top = 110  # keep clear of the subtitle zone at the bottom
+        top = 110
         draw.rounded_rectangle([60, top, W - 60, top + box_h], radius=24, fill=(255, 255, 255, 170))
         draw.text((90, top + 20), f"镜头 {idx + 1} · {title}", font=f1, fill=(74, 50, 34, 255))
         for i, ln in enumerate(lines):
@@ -95,39 +95,86 @@ class MockImage(ImageProvider):
 
 
 class ArkSeedreamImage(ImageProvider):
-    """Volcengine Ark Seedream images/generations with reference images. Output normalized to 1080x1920."""
+    """Volcengine Ark / Agent Plan Seedream & OpenAI-compatible images/generations."""
 
-    name = "ark"
-    is_mock = False
-
-    @property
-    def model(self):  # type: ignore[override]
-        return settings.ark_image_model
+    def __init__(self, profile: ModelProfile):
+        self.profile = profile
+        self.name = profile.provider_label or "ark_image"
+        self.is_mock = False
+        self.model = profile.model
 
     async def generate(self, prompt, refs, out_path, ctx):
-        if not settings.ark_image_model:
-            raise RuntimeError("未配置 ARK_IMAGE_MODEL")
+        key = resolve_api_key(self.profile)
+        if not key:
+            raise RuntimeError(f"生图模型「{self.profile.label}」未配置 API Key")
+        if not self.profile.model:
+            raise RuntimeError(f"生图模型「{self.profile.label}」未配置 Model ID")
+        base = self.profile.base_url.rstrip("/")
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+
+        size = (self.profile.extra or {}).get("size") or "1440x2560"
         body: dict = {
-            "model": settings.ark_image_model,
+            "model": self.profile.model,
             "prompt": prompt,
-            "size": "1080x1920",
+            "size": size,
             "response_format": "url",
             "watermark": False,
         }
-        if refs:
+        if refs and self.profile.provider_type == "ark_image":
             imgs = [image_data_url(p) for p in refs[:4]]
             body["image"] = imgs if len(imgs) > 1 else imgs[0]
-            body["sequential_image_generation"] = "disabled"
+            # Only Seedream 4.x uses sequential_image_generation; Seedream 5.0/5.5 reject it
+            if "4-0" in self.model or "4.0" in self.model or "4-5" in self.model or "4.5" in self.model:
+                body["sequential_image_generation"] = "disabled"
+
         async with httpx.AsyncClient(timeout=180) as client:
-            r = await client.post(f"{settings.ark_base_url}/images/generations", headers=ark_headers(), json=body)
+            for _ in range(4):
+                r = await client.post(f"{base}/images/generations", headers=headers, json=body)
+                if r.status_code != 400:
+                    break
+                err_low = r.text.lower()
+                changed = False
+                if "sequential_image_generation" in err_low and "sequential_image_generation" in body:
+                    body.pop("sequential_image_generation", None)
+                    changed = True
+                if "watermark" in err_low and "watermark" in body:
+                    body.pop("watermark", None)
+                    changed = True
+                if ("size" in err_low or "pixel" in err_low) and body.get("size") != "2K":
+                    body["size"] = "2K"
+                    changed = True
+                if not changed:
+                    break
             if r.status_code >= 400:
-                raise RuntimeError(f"Seedream 调用失败 {r.status_code}: {r.text[:500]}")
-            data = r.json()["data"][0]
-        raw = out_path.with_suffix(".raw")
+                raise RuntimeError(f"{self.name} ({self.model}) 生图失败 {r.status_code}: {r.text[:500]}")
+            resp_json = r.json()
+            data = (resp_json.get("data") or resp_json.get("images") or [{}])[0]
+
+        raw = out_path.with_suffix(".raw.png")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         if data.get("url"):
             await download(data["url"], raw)
-        else:
+        elif data.get("b64_json"):
             raw.write_bytes(base64.b64decode(data["b64_json"]))
+        else:
+            raise RuntimeError(f"{self.name} 未返回图片数据: {str(resp_json)[:300]}")
+
+        # Archive raw high-res original before normalizing, so nothing generated is ever lost
+        archive_media(
+            "images",
+            raw,
+            meta={
+                "profile_id": self.profile.id,
+                "provider": self.name,
+                "model": self.model,
+                "prompt": prompt,
+                "size_requested": body.get("size"),
+                "refs": [str(p) for p in refs],
+                "ctx": ctx,
+                "kind": "keyframe_raw",
+            },
+            tag=f"{out_path.stem}_raw",
+        )
 
         def _normalize():
             with Image.open(raw) as im:
@@ -135,3 +182,17 @@ class ArkSeedreamImage(ImageProvider):
             raw.unlink(missing_ok=True)
 
         await asyncio.to_thread(_normalize)
+        archive_media(
+            "images",
+            out_path,
+            meta={
+                "profile_id": self.profile.id,
+                "provider": self.name,
+                "model": self.model,
+                "prompt": prompt,
+                "refs": [str(p) for p in refs],
+                "ctx": ctx,
+                "kind": "keyframe_1080x1920",
+            },
+            tag=out_path.stem,
+        )

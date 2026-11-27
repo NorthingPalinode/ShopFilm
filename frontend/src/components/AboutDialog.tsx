@@ -39,7 +39,8 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
           </li>
         ))}
         <li>字体：Noto Sans SC（SIL Open Font License 1.1）</li>
-        <li>示例商品图：开发阶段为程序绘制的占位图，提交前替换为本人拍摄的实拍图</li>
+        <li>口播文案去 AI 味规则与人声后期精修（去静音 / 响度拉平 / 轻压缩）参考开源项目 syydaniel/kaikou（MIT）</li>
+        <li>生成物保护：每次模型调用产出的文本、首帧图、视频、配音与成片均自动归档至本地 storage/archive/ 目录，永不覆盖丢失</li>
         <li>价格、商品名、促销信息均由后期贴片渲染，不由视频模型生成</li>
       </ul>
     </Modal>

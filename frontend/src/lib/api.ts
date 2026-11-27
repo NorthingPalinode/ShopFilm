@@ -1,4 +1,15 @@
-import type { Bgm, ChecklistItem, Job, ProjectState, ProjectSummary, ProviderInfo, Task } from "./types";
+import type {
+  ArchiveSummary,
+  Bgm,
+  ChecklistItem,
+  Job,
+  ModelRegistryState,
+  ModelSlot,
+  ProjectState,
+  ProjectSummary,
+  ProviderInfo,
+  Task,
+} from "./types";
 
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const isForm = body instanceof FormData;
@@ -24,6 +35,24 @@ const P = (id: string) => `/api/projects/${id}`;
 
 export const api = {
   providers: () => req<Record<string, ProviderInfo>>("GET", "/api/system/providers"),
+  models: () => req<ModelRegistryState>("GET", "/api/system/models"),
+  setActiveModel: (slot: ModelSlot, profile_id: string) =>
+    req<{ registry: ModelRegistryState; providers: Record<string, ProviderInfo> }>("PUT", "/api/system/models/active", {
+      slot,
+      profile_id,
+    }),
+  upsertCustomModel: (body: Record<string, unknown>) =>
+    req<{ registry: ModelRegistryState; providers: Record<string, ProviderInfo> }>("POST", "/api/system/models/custom", body),
+  importModels: (models: Record<string, unknown>[]) =>
+    req<{ imported_count: number; registry: ModelRegistryState; providers: Record<string, ProviderInfo> }>(
+      "POST",
+      "/api/system/models/import",
+      { models },
+    ),
+  deleteCustomModel: (pid: string) =>
+    req<{ registry: ModelRegistryState; providers: Record<string, ProviderInfo> }>("DELETE", `/api/system/models/custom/${pid}`),
+  testModel: (pid: string) => req<{ ok: boolean; message: string }>("POST", `/api/system/models/${pid}/test`),
+  archive: () => req<ArchiveSummary>("GET", "/api/system/archive"),
   bgm: () => req<Bgm[]>("GET", "/api/bgm"),
 
   listProjects: () => req<ProjectSummary[]>("GET", "/api/projects"),

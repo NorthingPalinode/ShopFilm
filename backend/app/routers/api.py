@@ -6,11 +6,12 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import CreativeBrief, ExportJob, GenerationTask, MediaAsset, Project, iso
-from ..services import ops
+from ..services import model_registry, ops
+from ..services.archive import archive_summary
 from ..services.bootstrap_assets import BGM_TRACKS
 from ..services.media import abs_path
 from ..services.overlay import ensure_overlay
-from ..services.providers import providers_info
+from ..services.providers import providers_info, test_profile_connection
 
 router = APIRouter(prefix="/api")
 
@@ -60,10 +61,97 @@ class ExportBody(BaseModel):
     confirmations: dict = {}
 
 
+class ActiveModelBody(BaseModel):
+    slot: str
+    profile_id: str
+
+
+class CustomModelBody(BaseModel):
+    id: str | None = None
+    slot: str
+    label: str
+    provider_type: str | None = None
+    provider_label: str = "自定义导入"
+    model: str
+    vlm_model: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    voice: str = ""
+    voice_reference_audio: str = ""
+    extra: dict = {}
+    description: str = "用户自定义导入"
+    activate: bool = True
+
+
+class BatchImportBody(BaseModel):
+    models: list[dict]
+
+
 # ---------------------------------------------------------------- system
 @router.get("/system/providers")
 def system_providers():
     return providers_info()
+
+
+@router.get("/system/models")
+def system_models():
+    return model_registry.registry_state()
+
+
+@router.put("/system/models/active")
+def system_set_active_model(body: ActiveModelBody):
+    if body.slot not in model_registry.SLOTS:
+        raise HTTPException(400, f"不支持的模型槽位：{body.slot}")
+    try:
+        model_registry.set_active(body.slot, body.profile_id)  # type: ignore[arg-type]
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"registry": model_registry.registry_state(), "providers": providers_info()}
+
+
+@router.post("/system/models/custom")
+def system_upsert_custom_model(body: CustomModelBody):
+    if not body.model.strip():
+        raise HTTPException(400, "Model ID 不能为空")
+    try:
+        profile = model_registry.upsert_custom(body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {
+        "profile": model_registry.serialize_profile(profile),
+        "registry": model_registry.registry_state(),
+        "providers": providers_info(),
+    }
+
+
+@router.post("/system/models/import")
+def system_import_models(body: BatchImportBody):
+    imported = model_registry.import_custom_batch(body.models)
+    return {
+        "imported_count": len(imported),
+        "registry": model_registry.registry_state(),
+        "providers": providers_info(),
+    }
+
+
+@router.delete("/system/models/custom/{pid}")
+def system_delete_custom_model(pid: str):
+    if not model_registry.delete_custom(pid):
+        raise HTTPException(404, "自定义模型不存在")
+    return {"registry": model_registry.registry_state(), "providers": providers_info()}
+
+
+@router.post("/system/models/{pid}/test")
+async def system_test_model(pid: str):
+    try:
+        return await test_profile_connection(pid)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.get("/system/archive")
+def system_archive():
+    return archive_summary()
 
 
 @router.get("/bgm")

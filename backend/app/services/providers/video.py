@@ -1,4 +1,4 @@
-"""Image-to-video adapters. Contract: submit -> external_task_id, poll -> PollResult, fetch -> local file."""
+"""Image-to-video adapters (Volcengine Agent Plan / Ark Seedance / Custom) with permanent archiving."""
 from __future__ import annotations
 
 import asyncio
@@ -13,8 +13,10 @@ import httpx
 from PIL import Image
 
 from ...config import STORAGE_DIR, settings
+from ..archive import archive_media, archive_video_submission
 from ..media import run_ffmpeg
-from .common import ark_headers, download, image_data_url
+from ..model_registry import ModelProfile, resolve_api_key
+from .common import download, image_data_url
 from .image import draw_mock_badge
 
 
@@ -108,51 +110,118 @@ class MockVideo(VideoProvider):
         shutil.copyfile(result_url, out_path)
 
 
-# ------------------------------------------------------------------ Seedance
+# ------------------------------------------------------------------ Seedance (Agent Plan & Ark Pay-as-you-go)
 class ArkSeedanceVideo(VideoProvider):
-    """Volcengine Ark Seedance image-to-video (contents/generations/tasks).
+    """Volcengine Ark / Agent Plan Seedance image-to-video (contents/generations/tasks)."""
 
-    NOTE: written against the public Ark API; verify params (ratio/duration/last_frame)
-    on the day the key is available (see design doc §7.4).
-    """
+    def __init__(self, profile: ModelProfile):
+        self.profile = profile
+        self.name = profile.provider_label or "ark_video"
+        self.is_mock = False
+        self.model = profile.model
+        extra = profile.extra or {}
+        res = str(extra.get("resolution") or settings.ark_video_resolution or "720p").lower()
+        # Seedance series supports up to 720p max; clamp higher values safely
+        if "seedance" in (self.model or "").lower() and res not in ("480p", "720p"):
+            res = "720p"
+        self.resolution = res
+        self.supports_last_frame = bool(extra.get("supports_last_frame", settings.ark_video_supports_last_frame))
+        self.int_duration = bool(extra.get("int_duration", settings.ark_video_int_duration))
 
-    name = "ark"
-    is_mock = False
+    def _headers(self) -> dict:
+        key = resolve_api_key(self.profile)
+        if not key:
+            raise RuntimeError(f"视频模型「{self.profile.label}」未配置 API Key")
+        return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
-    @property
-    def model(self):  # type: ignore[override]
-        return settings.ark_video_model
+    def _is_v2(self) -> bool:
+        m = (self.model or "").lower()
+        return any(tag in m for tag in ("2.0", "2-0", "2.5", "2-5"))
 
     def gen_duration(self, wanted: int) -> int:
-        return max(2, min(12, wanted)) if settings.ark_video_int_duration else (5 if wanted <= 5 else 10)
+        if self._is_v2():
+            return max(4, min(12, wanted))
+        return max(2, min(12, wanted)) if self.int_duration else (5 if wanted <= 5 else 10)
 
     async def submit(self, prompt, first_frame, last_frame, duration, seed):
-        if not settings.ark_video_model:
-            raise RuntimeError("未配置 ARK_VIDEO_MODEL")
-        cmd = f" --resolution {settings.ark_video_resolution} --ratio adaptive --duration {duration} --camerafixed false --watermark false"
-        if seed is not None:
-            cmd += f" --seed {seed}"
-        content: list[dict] = [{"type": "text", "text": prompt + cmd}]
-        first = {"type": "image_url", "image_url": {"url": image_data_url(first_frame, 1920)}}
-        if last_frame and settings.ark_video_supports_last_frame:
-            first["role"] = "first_frame"
-            content.append(first)
-            content.append({"type": "image_url", "image_url": {"url": image_data_url(last_frame, 1920)}, "role": "last_frame"})
+        if not self.model:
+            raise RuntimeError(f"视频模型「{self.profile.label}」未配置 Model ID")
+        base = self.profile.base_url.rstrip("/")
+
+        first: dict = {"type": "image_url", "image_url": {"url": image_data_url(first_frame, 1920)}}
+        if self._is_v2():
+            content: list[dict] = [{"type": "text", "text": prompt}]
+            if last_frame and self.supports_last_frame:
+                first["role"] = "first_frame"
+                content.append(first)
+                content.append({"type": "image_url", "image_url": {"url": image_data_url(last_frame, 1920)}, "role": "last_frame"})
+            else:
+                first["role"] = "first_frame"
+                content.append(first)
+            payload: dict = {
+                "model": self.model,
+                "content": content,
+                "duration": duration,
+                "resolution": self.resolution,
+                "watermark": False,
+                "generate_audio": False,
+            }
+            if seed is not None:
+                payload["seed"] = seed
         else:
-            content.append(first)
+            cmd = f" --resolution {self.resolution} --ratio adaptive --duration {duration} --camerafixed false --watermark false"
+            if seed is not None:
+                cmd += f" --seed {seed}"
+            content = [{"type": "text", "text": prompt + cmd}]
+            if last_frame and self.supports_last_frame:
+                first["role"] = "first_frame"
+                content.append(first)
+                content.append({"type": "image_url", "image_url": {"url": image_data_url(last_frame, 1920)}, "role": "last_frame"})
+            else:
+                content.append(first)
+            payload = {"model": self.model, "content": content}
+
         async with httpx.AsyncClient(timeout=60) as client:
-            r = await client.post(
-                f"{settings.ark_base_url}/contents/generations/tasks",
-                headers=ark_headers(),
-                json={"model": settings.ark_video_model, "content": content},
-            )
+            for _ in range(4):
+                r = await client.post(f"{base}/contents/generations/tasks", headers=self._headers(), json=payload)
+                if r.status_code != 400 or not self._is_v2():
+                    break
+                err_low = r.text.lower()
+                changed = False
+                for opt in ("ratio", "generate_audio", "seed", "watermark"):
+                    if opt in err_low and opt in payload:
+                        payload.pop(opt, None)
+                        changed = True
+                if not changed:
+                    break
             if r.status_code >= 400:
-                raise RuntimeError(f"Seedance 提交失败 {r.status_code}: {r.text[:500]}")
-            return r.json()["id"]
+                hint = ""
+                if "does not support the agent plan feature" in r.text:
+                    hint = "（提示：火山方舟 Agent Plan 视频模型需 Large/Max 套餐；如为 Small/Medium，请在「模型配置」中导入按量付费 Ark Key 或其他视频模型）"
+                raise RuntimeError(f"{self.name} ({self.model}) 提交失败 {r.status_code}: {r.text[:400]}{hint}")
+            ext_id = r.json()["id"]
+
+        archive_video_submission(
+            {
+                "profile_id": self.profile.id,
+                "provider": self.name,
+                "model": self.model,
+                "base_url": base,
+                "external_task_id": ext_id,
+                "prompt": prompt,
+                "first_frame": str(first_frame),
+                "last_frame": str(last_frame) if last_frame else None,
+                "duration": duration,
+                "seed": seed,
+            },
+            tag=ext_id,
+        )
+        return ext_id
 
     async def poll(self, external_id):
+        base = self.profile.base_url.rstrip("/")
         async with httpx.AsyncClient(timeout=30) as client:
-            r = await client.get(f"{settings.ark_base_url}/contents/generations/tasks/{external_id}", headers=ark_headers())
+            r = await client.get(f"{base}/contents/generations/tasks/{external_id}", headers=self._headers())
             if r.status_code >= 400:
                 return PollResult("running", error=f"poll http {r.status_code}")
             data = r.json()
@@ -166,3 +235,14 @@ class ArkSeedanceVideo(VideoProvider):
 
     async def fetch(self, result_url, out_path):
         await download(result_url, out_path, timeout=300)
+        archive_media(
+            "videos",
+            out_path,
+            meta={
+                "profile_id": self.profile.id,
+                "provider": self.name,
+                "model": self.model,
+                "source_url": result_url,
+            },
+            tag=out_path.stem,
+        )

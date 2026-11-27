@@ -1,9 +1,10 @@
 import clsx from "clsx";
-import { AlertTriangle, Check, Info, Sparkles, Wand2 } from "lucide-react";
+import { AlertTriangle, Check, Info, SlidersHorizontal, Sparkles, Wand2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { AboutDialog } from "../components/AboutDialog";
 import { Brand } from "../components/Brand";
+import { ModelSettingsModal } from "../components/ModelSettingsModal";
 import { StyleBibleBar } from "../components/StyleBibleBar";
 import { Button, Spinner } from "../components/ui";
 import { api } from "../lib/api";
@@ -30,6 +31,7 @@ export default function Workspace() {
   const [params, setParams] = useSearchParams();
   const { data, isLoading, error } = useProject(id);
   const [about, setAbout] = useState(false);
+  const [modelsOpen, setModelsOpen] = useState(false);
   const step = Number(params.get("step")) || 0;
   const go = (n: number) => setParams({ step: String(n) }, { replace: false });
   const autopilot = useProjectAction(id, () => api.autopilot(id));
@@ -75,6 +77,9 @@ export default function Workspace() {
           <Brand />
           <div className="mx-2 h-5 w-px bg-line" />
           <div className="min-w-0 flex-1 truncate text-sm font-medium text-brew-soft">{data.project.title}</div>
+          <Button variant="outline" size="sm" icon={<SlidersHorizontal className="size-4" />} onClick={() => setModelsOpen(true)}>
+            模型配置
+          </Button>
           <Button variant="ghost" size="sm" icon={<Info className="size-4" />} onClick={() => setAbout(true)}>
             模型说明
           </Button>
@@ -147,6 +152,7 @@ export default function Workspace() {
         {cur === 5 && <Step5Edit data={data} />}
       </main>
       <AboutDialog open={about} onClose={() => setAbout(false)} />
+      <ModelSettingsModal open={modelsOpen} onClose={() => setModelsOpen(false)} />
     </div>
   );
 }
