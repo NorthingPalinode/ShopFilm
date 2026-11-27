@@ -1,0 +1,47 @@
+@import "tailwindcss";
+
+@theme {
+  --color-cream: #faf8f5;
+  --color-oat: #efe7dd;
+  --color-oat-deep: #e2d5c4;
+  --color-brew: #4a3222;
+  --color-brew-soft: #6b4a35;
+  --color-caramel: #c98b3a;
+  --color-ai: #7c3aed;
+  --color-ai-soft: #f1eafe;
+  --color-ok: #16a34a;
+  --color-warn: #d97706;
+  --color-bad: #dc2626;
+  --color-ink: #2b211b;
+  --color-muted: #8a7a6d;
+  --color-line: #ece4da;
+  --font-sans: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --shadow-card: 0 1px 2px rgb(74 50 34 / 0.04), 0 8px 24px -12px rgb(74 50 34 / 0.12);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  background: var(--color-cream);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+@keyframes shimmer {
+  0% { background-position: -400px 0; }
+  100% { background-position: 400px 0; }
+}
+
+.skeleton {
+  background: linear-gradient(90deg, #efe7dd 0%, #f7f1ea 50%, #efe7dd 100%);
+  background-size: 800px 100%;
+  animation: shimmer 1.4s infinite linear;
+}
+
+.scrollbar-thin::-webkit-scrollbar { height: 6px; width: 6px; }
+.scrollbar-thin::-webkit-scrollbar-thumb { background: #e2d5c4; border-radius: 99px; }

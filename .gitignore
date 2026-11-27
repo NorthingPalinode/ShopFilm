@@ -1,0 +1,21 @@
+# --- Confidential: competition brief, design docs & visual refs must never be published
+*.pdf
+ShopFilm_AI_项目设计文档*.md
+视觉参考.png
+
+# --- Secrets
+.env
+backend/.env
+
+# --- Runtime data
+backend/storage/
+backend/.venv/
+__pycache__/
+*.pyc
+
+# --- Frontend
+frontend/node_modules/
+frontend/dist/
+
+.DS_Store
+Thumbs.db

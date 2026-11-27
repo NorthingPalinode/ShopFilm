@@ -1,0 +1,17 @@
+{
+  "project_title": "桂花燕麦拿铁 · 新品宣传",
+  "platform": "xiaohongshu",
+  "campaign_goal": "new_launch",
+  "raw_prompt": "刚上新桂花燕麦拿铁，22 元，新品第二杯半价，想在小红书吸引大学生来打卡",
+  "brief": {
+    "shop_name": "拾光咖啡（校园店）",
+    "name": "桂花燕麦拿铁",
+    "category": "咖啡饮品",
+    "price_text": "22 元",
+    "promo_text": "新品第二杯半价",
+    "selling_points": ["秋季限定桂花香气", "燕麦奶顺滑不腻", "适合秋冬的温润口感"],
+    "ingredients": ["浓缩咖啡", "燕麦奶", "干桂花", "桂花糖浆"],
+    "visual_features": "透明玻璃杯，底层琥珀色咖啡与上层米白燕麦奶自然分层，奶泡表面点缀金黄干桂花"
+  },
+  "images": ["latte_1.jpg", "latte_2.jpg"]
+}

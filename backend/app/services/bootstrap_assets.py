@@ -1,0 +1,261 @@
+"""Generate built-in placeholder assets on first start.
+
+- Demo product photos: program-drawn latte illustrations (3:4, like phone photos).
+  Replace assets/demo/latte_*.jpg with real photos before submission.
+- BGM: procedurally synthesized ambient tracks (no third-party copyright).
+"""
+from __future__ import annotations
+
+import array
+import math
+import random
+import wave
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFilter
+
+from ..config import ASSETS_DIR, STORAGE_DIR
+from .media import run_ffmpeg
+
+DEMO_DIR = ASSETS_DIR / "demo"
+BGM_DIR = ASSETS_DIR / "bgm"
+
+BGM_TRACKS = [
+    {
+        "id": "warm_cafe",
+        "title": "暖秋咖啡馆",
+        "author": "ShopFilm AI 程序合成",
+        "license": "原创程序合成，无第三方版权",
+        "file": "warm_cafe.m4a",
+    },
+    {
+        "id": "light_campus",
+        "title": "轻快校园午后",
+        "author": "ShopFilm AI 程序合成",
+        "license": "原创程序合成，无第三方版权",
+        "file": "light_campus.m4a",
+    },
+]
+
+
+def bgm_path(bgm_id: str) -> Path:
+    for t in BGM_TRACKS:
+        if t["id"] == bgm_id:
+            return BGM_DIR / t["file"]
+    return BGM_DIR / BGM_TRACKS[0]["file"]
+
+
+# ---------------------------------------------------------------- images
+def _vgradient(size, top, bottom):
+    w, h = size
+    img = Image.new("RGB", size, top)
+    d = ImageDraw.Draw(img)
+    for y in range(h):
+        t = y / max(1, h - 1)
+        c = tuple(round(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
+        d.line([(0, y), (w, y)], fill=c)
+    return img
+
+
+def _wood(size, rnd):
+    img = _vgradient(size, (214, 182, 146), (186, 148, 108))
+    d = ImageDraw.Draw(img)
+    w, h = size
+    for _ in range(70):
+        y = rnd.randint(0, h)
+        shade = rnd.randint(-18, 10)
+        col = (196 + shade, 160 + shade, 120 + shade)
+        d.line([(0, y), (w, y + rnd.randint(-6, 6))], fill=col, width=rnd.randint(1, 3))
+    return img.filter(ImageFilter.GaussianBlur(1.2))
+
+
+def _draw_side_latte(path: Path):
+    rnd = random.Random(7)
+    W, H = 1080, 1440
+    img = _vgradient((W, H), (250, 243, 232), (238, 224, 204))
+    # window light patch
+    light = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(light).polygon([(620, 0), (1080, 0), (1080, 700), (760, 900)], fill=90)
+    img.paste((255, 250, 240), mask=light.filter(ImageFilter.GaussianBlur(60)))
+    table_top = 1010
+    img.paste(_wood((W, H - table_top), rnd), (0, table_top))
+
+    # shadow
+    sh = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(sh).ellipse([300, 1190, 840, 1290], fill=120)
+    img.paste((120, 90, 60), mask=sh.filter(ImageFilter.GaussianBlur(28)))
+
+    cx, top_y, bot_y, top_w, bot_w = 540, 420, 1230, 460, 380
+    glass = [(cx - top_w // 2, top_y), (cx + top_w // 2, top_y), (cx + bot_w // 2, bot_y), (cx - bot_w // 2, bot_y)]
+    mask = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(mask).polygon(glass, fill=255)
+
+    def half_w(y):
+        t = (y - top_y) / (bot_y - top_y)
+        return (top_w + (bot_w - top_w) * t) / 2
+
+    fill = Image.new("RGB", (W, H))
+    fd = ImageDraw.Draw(fill)
+    layers = [
+        (470, 540, (250, 244, 234), (246, 238, 226)),   # foam
+        (540, 820, (238, 224, 204), (226, 204, 176)),   # oat milk
+        (820, 950, (214, 172, 120), (168, 112, 62)),    # blend
+        (950, 1230, (150, 94, 46), (110, 66, 30)),      # espresso
+    ]
+    for y0, y1, c0, c1 in layers:
+        for y in range(y0, y1):
+            t = (y - y0) / max(1, y1 - y0)
+            c = tuple(round(c0[i] + (c1[i] - c0[i]) * t) for i in range(3))
+            fd.line([(0, y), (W, y)], fill=c)
+    liquid_mask = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(liquid_mask).rectangle([0, 470, W, H], fill=255)
+    lm = Image.composite(mask, Image.new("L", (W, H), 0), liquid_mask)
+    img.paste(fill.filter(ImageFilter.GaussianBlur(6)), mask=lm)
+
+    d = ImageDraw.Draw(img, "RGBA")
+    # foam top ellipse + osmanthus
+    d.ellipse([cx - half_w(470) + 6, 448, cx + half_w(470) - 6, 500], fill=(252, 247, 238, 255))
+    for _ in range(46):
+        x = rnd.uniform(cx - half_w(470) + 40, cx + half_w(470) - 40)
+        y = rnd.uniform(456, 494)
+        r = rnd.uniform(4, 8)
+        d.ellipse([x - r, y - r * 0.7, x + r, y + r * 0.7], fill=(232, 160, 50, 255))
+    # glass rim & highlights
+    d.line(glass + [glass[0]], fill=(255, 255, 255, 120), width=4)
+    d.ellipse([cx - top_w // 2, top_y - 22, cx + top_w // 2, top_y + 22], outline=(255, 255, 255, 170), width=4)
+    d.line([(cx - top_w // 2 + 40, top_y + 40), (cx - bot_w // 2 + 34, bot_y - 60)], fill=(255, 255, 255, 110), width=16)
+    d.line([(cx + top_w // 2 - 70, top_y + 70), (cx + bot_w // 2 - 60, top_y + 300)], fill=(255, 255, 255, 70), width=8)
+    # condensation droplets
+    for _ in range(40):
+        y = rnd.uniform(560, 1180)
+        x = rnd.uniform(cx - half_w(y) + 20, cx + half_w(y) - 20)
+        r = rnd.uniform(2, 5)
+        d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, 120))
+    # scattered osmanthus on table
+    for _ in range(26):
+        x, y = rnd.uniform(120, 960), rnd.uniform(1260, 1400)
+        r = rnd.uniform(5, 9)
+        d.ellipse([x - r, y - r * 0.6, x + r, y + r * 0.6], fill=(226, 150, 44, 255))
+    img.save(path, quality=92)
+
+
+def _draw_top_latte(path: Path):
+    rnd = random.Random(11)
+    W, H = 1080, 1440
+    img = _wood((W, H), rnd)
+    d = ImageDraw.Draw(img, "RGBA")
+    cx, cy = 540, 700
+    sh = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(sh).ellipse([cx - 330, cy - 300, cx + 360, cy + 380], fill=130)
+    img.paste((110, 80, 50), mask=sh.filter(ImageFilter.GaussianBlur(30)))
+    d = ImageDraw.Draw(img, "RGBA")
+    d.ellipse([cx - 320, cy - 320, cx + 320, cy + 320], fill=(250, 248, 244, 255))
+    d.ellipse([cx - 270, cy - 270, cx + 270, cy + 270], fill=(236, 216, 186, 255))
+    # latte art swirl
+    for i in range(7):
+        r = 210 - i * 28
+        col = (250, 244, 232, 255) if i % 2 == 0 else (206, 160, 108, 255)
+        d.ellipse([cx - r, cy - r + i * 10, cx + r, cy + r - i * 4], fill=col)
+    for _ in range(60):
+        a, rr = rnd.uniform(0, math.tau), rnd.uniform(0, 230)
+        x, y = cx + rr * math.cos(a), cy + rr * math.sin(a)
+        r = rnd.uniform(4, 8)
+        d.ellipse([x - r, y - r * 0.7, x + r, y + r * 0.7], fill=(232, 158, 46, 255))
+    # coffee beans
+    for _ in range(9):
+        x, y = rnd.uniform(140, 940), rnd.uniform(1120, 1360)
+        d.ellipse([x - 26, y - 18, x + 26, y + 18], fill=(92, 56, 30, 255))
+        d.line([(x - 18, y), (x + 18, y)], fill=(60, 34, 16, 255), width=4)
+    img.save(path, quality=92)
+
+
+# ---------------------------------------------------------------- audio
+SR = 32000
+
+
+def _note_freq(midi: int) -> float:
+    return 440.0 * 2 ** ((midi - 69) / 12)
+
+
+def _synth_track(chords: list[list[int]], chord_len: float, arp_step: float, seconds: float, seed: int) -> array.array:
+    rnd = random.Random(seed)
+    n = int(SR * seconds)
+    buf = [0.0] * n
+    # pads
+    t_chord = 0.0
+    ci = 0
+    while t_chord < seconds:
+        chord = chords[ci % len(chords)]
+        start = int(t_chord * SR)
+        length = int(chord_len * SR)
+        for note in chord:
+            f = _note_freq(note)
+            for k in range(length):
+                i = start + k
+                if i >= n:
+                    break
+                tt = k / SR
+                env = min(1.0, tt / 0.6) * min(1.0, (chord_len - tt) / 0.5)
+                buf[i] += 0.045 * env * math.sin(math.tau * f * (t_chord + tt))
+        # bass
+        fb = _note_freq(chord[0] - 12)
+        for k in range(length):
+            i = start + k
+            if i >= n:
+                break
+            tt = k / SR
+            env = math.exp(-1.2 * tt)
+            buf[i] += 0.10 * env * math.sin(math.tau * fb * tt)
+        # arpeggio (electric-piano-ish)
+        steps = int(chord_len / arp_step)
+        for s in range(steps):
+            note = chord[s % len(chord)] + (12 if rnd.random() < 0.35 else 0)
+            f = _note_freq(note)
+            a0 = start + int(s * arp_step * SR)
+            dur = int(min(1.4, chord_len) * SR)
+            for k in range(dur):
+                i = a0 + k
+                if i >= n:
+                    break
+                tt = k / SR
+                env = math.exp(-3.2 * tt) * min(1.0, tt / 0.004)
+                buf[i] += 0.07 * env * (math.sin(math.tau * f * tt) + 0.25 * math.sin(math.tau * 2 * f * tt))
+        t_chord += chord_len
+        ci += 1
+    peak = max(1e-6, max(abs(x) for x in buf))
+    fade = int(1.0 * SR)
+    out = array.array("h")
+    for i, x in enumerate(buf):
+        g = 0.55 / peak
+        if i < fade:
+            g *= i / fade
+        out.append(int(max(-1, min(1, x * g)) * 32767))
+    return out
+
+
+def _write_bgm(target: Path, chords, chord_len, arp_step, seed):
+    wav = STORAGE_DIR / "cache" / (target.stem + ".wav")
+    wav.parent.mkdir(parents=True, exist_ok=True)
+    samples = _synth_track(chords, chord_len, arp_step, 32.0, seed)
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(samples.tobytes())
+    run_ffmpeg(["-i", str(wav), "-ac", "2", "-ar", "44100", "-c:a", "aac", "-b:a", "160k", str(target)])
+    wav.unlink(missing_ok=True)
+
+
+def ensure_builtin_assets() -> None:
+    DEMO_DIR.mkdir(parents=True, exist_ok=True)
+    BGM_DIR.mkdir(parents=True, exist_ok=True)
+    if not (DEMO_DIR / "latte_1.jpg").exists():
+        _draw_side_latte(DEMO_DIR / "latte_1.jpg")
+    if not (DEMO_DIR / "latte_2.jpg").exists():
+        _draw_top_latte(DEMO_DIR / "latte_2.jpg")
+    # F major: Fmaj7, Dm7, Bbmaj7, C6
+    if not (BGM_DIR / "warm_cafe.m4a").exists():
+        _write_bgm(BGM_DIR / "warm_cafe.m4a", [[65, 69, 72, 76], [62, 65, 69, 72], [58, 62, 65, 69], [60, 64, 67, 69]], 2.4, 0.6, 3)
+    # C major: C, G, Am, F (brighter, faster)
+    if not (BGM_DIR / "light_campus.m4a").exists():
+        _write_bgm(BGM_DIR / "light_campus.m4a", [[60, 64, 67, 72], [55, 59, 62, 67], [57, 60, 64, 69], [53, 57, 60, 65]], 1.6, 0.4, 5)
