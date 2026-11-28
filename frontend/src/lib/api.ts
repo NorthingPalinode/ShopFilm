@@ -6,8 +6,13 @@ import type {
   ModelRegistryState,
   ModelSlot,
   ProjectState,
+  ProjectSettings,
   ProjectSummary,
+  ProductionEstimate,
+  FilmTemplate,
+  ShopProfile,
   ProviderInfo,
+  VoiceState,
   Task,
 } from "./types";
 
@@ -36,10 +41,30 @@ const P = (id: string) => `/api/projects/${id}`;
 export const api = {
   providers: () => req<Record<string, ProviderInfo>>("GET", "/api/system/providers"),
   models: () => req<ModelRegistryState>("GET", "/api/system/models"),
+  estimate: (shot_count: number, video_profile_id?: string, video_resolution?: string) => {
+    const query = new URLSearchParams({ shot_count: String(shot_count) });
+    if (video_profile_id) query.set("video_profile_id", video_profile_id);
+    if (video_resolution) query.set("video_resolution", video_resolution);
+    return req<ProductionEstimate>("GET", `/api/system/estimate?${query}`);
+  },
+  templates: () => req<FilmTemplate[]>("GET", "/api/templates"),
+  shop: () => req<ShopProfile>("GET", "/api/shop"),
+  saveShop: (profile: Omit<ShopProfile, "logo_url" | "qr_url">) => req<ShopProfile>("PUT", "/api/shop", profile),
+  uploadShop: (kind: "logo" | "qr", file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return req<ShopProfile>("POST", `/api/shop/assets/${kind}`, form);
+  },
   setActiveModel: (slot: ModelSlot, profile_id: string) =>
     req<{ registry: ModelRegistryState; providers: Record<string, ProviderInfo> }>("PUT", "/api/system/models/active", {
       slot,
       profile_id,
+    }),
+  updateModelOptions: (slot: ModelSlot, extra: Record<string, unknown>, profile_id?: string) =>
+    req<{ registry: ModelRegistryState; providers: Record<string, ProviderInfo> }>("PUT", "/api/system/models/options", {
+      slot,
+      profile_id,
+      extra,
     }),
   upsertCustomModel: (body: Record<string, unknown>) =>
     req<{ registry: ModelRegistryState; providers: Record<string, ProviderInfo> }>("POST", "/api/system/models/custom", body),
@@ -52,15 +77,22 @@ export const api = {
   deleteCustomModel: (pid: string) =>
     req<{ registry: ModelRegistryState; providers: Record<string, ProviderInfo> }>("DELETE", `/api/system/models/custom/${pid}`),
   testModel: (pid: string) => req<{ ok: boolean; message: string }>("POST", `/api/system/models/${pid}/test`),
+  voices: () => req<VoiceState>("GET", "/api/system/voices"),
+  setVoice: (body: { key?: string | null; style?: string; speech_rate?: number }) =>
+    req<VoiceState & { providers: Record<string, ProviderInfo> }>("PUT", "/api/system/voices", body),
+  previewVoice: (body: { key: string; style?: string; speech_rate?: number; text?: string }) =>
+    req<{ url: string }>("POST", "/api/system/voices/preview", body),
   archive: () => req<ArchiveSummary>("GET", "/api/system/archive"),
   bgm: () => req<Bgm[]>("GET", "/api/bgm"),
 
   listProjects: () => req<ProjectSummary[]>("GET", "/api/projects"),
-  createProject: () => req<{ id: string }>("POST", "/api/projects", {}),
+  createProject: (settings: Partial<ProjectSettings> & { title?: string; raw_prompt?: string } = {}) =>
+    req<{ id: string }>("POST", "/api/projects", settings),
   createDemo: () => req<{ id: string }>("POST", "/api/projects/demo"),
   getProject: (id: string) => req<ProjectState>("GET", P(id)),
-  patchProject: (id: string, body: Partial<{ title: string; platform: string; campaign_goal: string; bgm_id: string }>) =>
+  patchProject: (id: string, body: Partial<ProjectSettings & { title: string }>) =>
     req<ProjectState>("PATCH", P(id), body),
+  reuseProject: (id: string) => req<{ id: string }>("POST", `${P(id)}/reuse`),
   deleteProject: (id: string) => req<{ ok: boolean }>("DELETE", P(id)),
   autopilot: (id: string) => req<{ ok: boolean }>("POST", `${P(id)}/autopilot`),
 
@@ -75,12 +107,19 @@ export const api = {
 
   genConcepts: (id: string, refine = "") => req<ProjectState>("POST", `${P(id)}/concepts/generate`, { refine }),
   selectConcept: (id: string, cid: string) => req<ProjectState>("POST", `${P(id)}/concepts/${cid}/select`),
-  genStoryboard: (id: string) => req<ProjectState>("POST", `${P(id)}/storyboard/generate`),
+  genStoryboard: (id: string, shot_count?: number) =>
+    req<ProjectState>("POST", `${P(id)}/storyboard/generate`, shot_count ? { shot_count } : {}),
+  addShot: (id: string, body?: { after_shot_id?: string; shot_type?: string }) =>
+    req<ProjectState>("POST", `${P(id)}/shots`, body ?? {}),
+  deleteShot: (sid: string) => req<ProjectState>("DELETE", `/api/shots/${sid}`),
 
   patchShot: (sid: string, body: Record<string, unknown>) => req<{ ok: boolean; overlay_url: string }>("PATCH", `/api/shots/${sid}`, body),
   genKeyframes: (id: string, onlyMissing = true) =>
     req<ProjectState>("POST", `${P(id)}/keyframes/generate-all?only_missing=${onlyMissing}`),
-  regenKeyframe: (sid: string) => req<{ task_id: string }>("POST", `/api/shots/${sid}/keyframe/regenerate`),
+  regenKeyframe: (sid: string, feedback = "", chips: string[] = []) =>
+    req<{ task_id: string }>("POST", `/api/shots/${sid}/keyframe/regenerate`, { feedback, chips }),
+  prepareVoice: (id: string) => req<ProjectState & { voice: { changed: number[]; too_long: number[] } }>("POST", `${P(id)}/voice/prepare`),
+  chooseKeyframe: (sid: string, asset_id: string) => req<{ ok: boolean }>("POST", `/api/shots/${sid}/keyframe/choose`, { asset_id }),
   approveKeyframe: (sid: string, approved = true) => req<{ ok: boolean }>("POST", `/api/shots/${sid}/keyframe/approve?approved=${approved}`),
 
   genVideos: (id: string) => req<ProjectState>("POST", `${P(id)}/videos/generate-all`),
@@ -91,6 +130,9 @@ export const api = {
   task: (tid: string) => req<Task>("GET", `/api/tasks/${tid}`),
 
   preview: (id: string) => req<{ job_id: string }>("POST", `${P(id)}/preview`),
+  publishPack: (id: string) => req<ProjectState>("POST", `${P(id)}/publish-pack`),
+  shareFilm: (id: string) => req<{ url: string }>("POST", `${P(id)}/share`),
+  saveTemplate: (id: string) => req<FilmTemplate>("POST", `${P(id)}/template`),
   checklist: (id: string) => req<{ total_duration: number; items: ChecklistItem[] }>("GET", `${P(id)}/checklist`),
   export: (id: string, confirmations: Record<string, boolean>) =>
     req<{ job_id: string }>("POST", `${P(id)}/export`, { confirmations }),

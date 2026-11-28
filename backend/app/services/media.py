@@ -80,9 +80,10 @@ def register_asset(
     return asset
 
 
-def run_ffmpeg(args: list[str], timeout: int = 600) -> str:
+def run_ffmpeg(args: list[str], timeout: int = 600, cwd: Path | None = None) -> str:
     cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", *args]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                          cwd=str(cwd) if cwd else None)
     if proc.returncode != 0:
         raise FFmpegError(proc.stderr.strip()[-2000:] or f"ffmpeg exited {proc.returncode}")
     return proc.stderr

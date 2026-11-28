@@ -13,6 +13,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from ..config import SEED_DIR
+from . import shot_recipes, templates
 from .providers import get_llm_profile
 from .providers.llm import llm_json
 
@@ -42,6 +43,17 @@ EXTREME_WORDS = [
     "顶级", "极致", "史上", "全网最", "国家级", "世界级", "绝对", "100%", "万能", "唯一", "首个", "首选",
     "独一无二", "销量冠军", "全球", "顶尖", "永久", "根治", "零风险",
 ]
+
+
+def clip_text(text: str, limit: int) -> str:
+    """Shorten to `limit` chars at a phrase boundary instead of mid-word ("看着就舒" -> "…桂花香")."""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    cut = max((i for i, ch in enumerate(text[: limit + 1]) if ch in "，,。！!？?、；;"), default=-1)
+    if cut >= max(4, limit // 2):
+        return text[:cut].rstrip("，,、；;")
+    return text[:limit]
 
 
 def extract_price(raw: str) -> str:
@@ -136,10 +148,21 @@ class ShotOut(BaseModel):
     overlay_badge_text: str = ""
     keyframe_prompt: str
     video_prompt: str
+    ref_mode: str = "product"          # product: lock the merchant photo | none: AI scene without the product
+    primary_action: str = ""           # one physical action, described by its visible consequence
+    end_state: str = ""                # static snapshot of the last frame
+    transition_in: str = ""            # fade | zoomin | smoothleft | fadewhite
+    keywords: list[str] = Field(default_factory=list)
+    recipe: str = ""                   # shot recipe id from services/shot_recipes.py
 
 
 class StoryboardOut(BaseModel):
-    shots: list[ShotOut] = Field(min_length=3, max_length=5)
+    set_zh: str = ""                   # one shared set/props line every shot reuses (continuity)
+    shots: list[ShotOut] = Field(min_length=2, max_length=8)
+
+
+class TemplateScriptOut(BaseModel):
+    lines: list[str] = Field(min_length=3, max_length=8)
 
 
 class RewriteOut(BaseModel):
@@ -171,6 +194,22 @@ KAIKOU_SPOKEN_RULES = (
     "严禁出现“甄选/臻享/匠心巨献/为您呈现/开启味蕾之旅/沉浸式体验”等书面硬广 AI 腔，成语俗语点到为止。"
 )
 
+# Each shot is generated independently, so the storyboard itself must not ask the product to change state
+# and then change back (e.g. "stirred until uniform" followed by a layered hero shot).
+STORY_CONTINUITY_RULES = (
+    "【连贯性规则】各镜头是分别生成再拼接的，必须像同一个场景里连续拍下来："
+    "1. 成品镜头（hero/outro 以及出现成品的过程镜头）展示的都是与商家照片一致的完整成品；"
+    "全片不要安排把成品搅匀、混合、喝掉、倒出等会改变成品外观的动作。"
+    "过程镜头可以拍：原料特写、注入/倒入形成成品、撒装饰、放冰块、插吸管、手拿起杯子、杯壁水珠、环境氛围。"
+    "2. 景别要有变化：至少一个中景交代桌面和环境，至少一个特写拍细节，不要每镜都是同一只杯子的特写。"
+    "3. 收尾镜头的成品放在画面下半部，上方留出干净背景（会叠加店名价格字卡）。"
+)
+STORY_TRANSITIONS = ("fade", "zoomin", "smoothleft", "fadewhite")
+# Actions that alter the finished product's look; hero/outro must never contain them.
+_ALTERS_PRODUCT_RE = re.compile(r"搅|混合|交融|融合|调匀|均匀|喝|倒出|吸一口|化开")
+# Actions where the liquid itself moves/forms, so "keep the layers fixed" would contradict the action.
+_LIQUID_CHANGE_RE = re.compile(r"搅|混合|交融|融合|调匀|均匀|注入|倒入|倒进|淋|浇|冲入|溶|化开|形成")
+
 
 # ================================================================ analyze
 async def analyze(raw_prompt: str, images: list[Path]) -> tuple[dict, dict]:
@@ -182,7 +221,12 @@ async def analyze(raw_prompt: str, images: list[Path]) -> tuple[dict, dict]:
             f"商家一句话需求：{raw_prompt}\n"
             "请输出 JSON：{\"shop_name\":店名(没有则空),\"name\":商品名,\"category\":品类,"
             "\"selling_points\":[3个以内的卖点，口语化、不夸大],\"ingredients\":[配料],"
-            "\"visual_features\":从图片中看到的外观特征(杯型/颜色分层/装饰)}。不要输出价格和优惠。",
+            "\"visual_features\":从图片中看到的外观特征}。不要输出价格和优惠。\n"
+            "visual_features 是后续所有画面生成与质检的外观标准，必须严格依据图片、不能按商品名想当然：\n"
+            "按“容器 → 从上到下逐层 → 杯中/表面细节 → 道具”的顺序写，格式示例（与本商品无关）："
+            "“磨砂塑料杯；顶部约 1/5 白色奶盖，表面撒抹茶粉；中段浅棕色奶茶；底部约 1/5 黑色珍珠；"
+            "无冰块；杯壁无水珠；没有插吸管。”"
+            "每层写清实际颜色；看不清的部分写“不确定”，不要编造图中没有的桂花、吸管等元素。",
             images=images or None,
             purpose="analyze_product",
         )
@@ -222,7 +266,7 @@ def _mock_analyze(raw: str) -> dict:
 
 
 # ================================================================ concepts
-async def generate_concepts(brief, platform: str, refine: str = "", previous: list | None = None) -> list[dict]:
+async def generate_concepts(brief, platform: str, refine: str = "", previous: list | None = None, campaign_goal: str = "") -> list[dict]:
     facts = json.dumps(brief_dict(brief), ensure_ascii=False)
     if _use_real_llm():
         prev = ""
@@ -231,7 +275,7 @@ async def generate_concepts(brief, platform: str, refine: str = "", previous: li
         out = await llm_json(
             ConceptsOut,
             "你是服务小店的商业短视频导演。为商家生成 3 个差异化的竖屏短视频创意方向，第 1 个为推荐方案。" + FACT_RULES,
-            f"锁定商品事实：{facts}\n发布平台：{platform}\n{prev}"
+            f"锁定商品事实：{facts}\n发布平台：{platform}\n宣传目标：{campaign_goal}\n{prev}"
             "要求：总时长 20 秒、4 个镜头、明亮自然光商业摄影美学。输出 JSON："
             '{"concepts":[{"title":"4-6字标题","tag":"标签","is_recommended":true,"theme":"核心主题",'
             '"hook":"开场3秒钩子","script_summary":"中文脚本摘要(60字内)","duration_sec":20,'
@@ -307,41 +351,275 @@ def _mock_concepts(brief, platform: str, refine: str) -> list[dict]:
 
 
 # ================================================================ storyboard
-async def generate_storyboard(brief, concept) -> list[dict]:
+async def generate_template_storyboard(brief, concept, template: dict, count: int, has_photo: bool, max_duration: int) -> tuple[list[dict], str]:
+    plan = templates.plan(template, brief, count, has_photo)
+    total = templates.duration_for(count, max_duration)
+    length, extra = divmod(total, count)
+    durations = [length + int(i < extra) for i in range(count)]
+    name = brief.name or "这款新品"
+    offer = "，".join(value for value in (brief.price_text, brief.promo_text) if value)
+    defaults = ([name + "上新了"] + ["近看更有细节"] * (count - 3)
+                + [offer or f"{name}今天开卖", "路过小店，进来坐坐"])
+    lines = defaults
+    if _use_real_llm():
+        outline = "\n".join(
+            f"第{i + 1}镜：{recipe.name}，上限 {char_limit(durations[i])} 字"
+            for i, (_, recipe) in enumerate(plan)
+        )
+        result = await llm_json(
+            TemplateScriptOut,
+            "为抖音和小红书共用的竖屏片写逐镜口播。按给定顺序只写口播，不修改动作。"
+            "价格与优惠只在倒数第二镜提一次，结尾邀请到店。" + FACT_RULES,
+            f"商品事实：{json.dumps(brief_dict(brief), ensure_ascii=False)}\n需求：{concept.script_summary}\n"
+            f"{outline}\n输出 JSON 对象 lines，含 {count} 条逐镜口播。",
+            purpose="template_narration",
+        )
+        if len(result.lines) == count:
+            lines = result.lines
+    style = concept.style_bible or {}
+    set_zh = "统一场景与道具，保持原有商品外观"
+    shots = []
+    for i, (role, recipe) in enumerate(plan):
+        duration = durations[i]
+        line = clip_text(lines[i], char_limit(duration))
+        if not line or fact_issues(line, brief.price_text, brief.promo_text) or find_extreme_words(line):
+            line = clip_text(defaults[i], char_limit(duration))
+            if fact_issues(line, brief.price_text, brief.promo_text) or find_extreme_words(line):
+                line = "欢迎到店看看"
+        ref_mode = recipe.ref_mode if has_photo else "none"
+        shot = ShotOut(
+            shot_type=role, title=recipe.name, duration_sec=duration,
+            camera_scale=recipe.scale, camera_movement=recipe.camera, recipe=recipe.id,
+            visual_description_zh=recipe.frame, director_intent_zh=f"沿用模板的「{recipe.name}」镜头。",
+            photo_elements_zh="商品外观以参考照片为准" if ref_mode == "product" else "",
+            narration_text=line, subtitle_text=line,
+            keyframe_prompt=f"{style.get('lighting', '')}. {recipe.frame}",
+            video_prompt=recipe.motion, ref_mode=ref_mode, primary_action=recipe.action, end_state=recipe.end_state,
+            transition_in="fade" if i else "", keywords=[word for word in (brief.name, brief.price_text) if word and word in line],
+        )
+        shots.append(shot.model_dump())
+    return shots, set_zh
+
+
+async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bool = True, max_duration: int = 30) -> tuple[list[dict], str]:
+    count = max(2, min(8, int(shot_count or 4)))
+    recipes = shot_recipes.recipes_for(brief, has_photo)
+    total_hint = templates.duration_for(count, max_duration)
+    per_shot, extra = divmod(total_hint, count)
     facts = json.dumps(brief_dict(brief), ensure_ascii=False)
     style = json.dumps(concept.style_bible, ensure_ascii=False)
     if _use_real_llm():
         out = await llm_json(
             StoryboardOut,
-            "你是商业短视频分镜导演，把创意拆成 4 个镜头（每镜 5 秒，共 20 秒），第 3 镜为成品高光(hero)，第 4 镜为收尾(outro)，前两镜为过程镜头(process)。"
+            f"你是商业短视频分镜导演，为抖音和小红书共用的一条竖屏短片，把创意拆成正好 {count} 个镜头（每镜约 {per_shot} 秒，总时长控制在 15–30 秒，目标约 {total_hint} 秒）。"
+            + (
+                f"第 {count - 1} 镜为成品高光(hero)，第 {count} 镜为收尾(outro)，前 {count - 2} 镜为过程镜头(process)。"
+                if count >= 3
+                else "第 1 镜为成品高光(hero)，第 2 镜为收尾(outro)。"
+            )
+            + "第 1 镜是钩子：画面 2 秒内就要出现最抓眼的原料或商品细节；第 1 镜口播不要用“看看这杯/今天给大家推荐”这类平淡开头，"
+            "用一句具体的感官细节或反差开场。每个镜头只做一件事、只用一个运镜。"
+            + STORY_CONTINUITY_RULES
             + FACT_RULES
             + KAIKOU_SPOKEN_RULES,
             f"锁定商品事实：{facts}\n创意：{concept.title}｜{concept.theme}｜钩子：{concept.hook}｜脚本：{concept.script_summary}\n"
             f"Style Bible：{style}\n"
-            "每个镜头 narration_text（口播）与 subtitle_text（字幕）都不超过 18 个汉字；价格与优惠只在第 3、4 镜出现，且与锁定事实一致。"
+            f"严格输出 {count} 个镜头。每个镜头 narration_text（口播）与 subtitle_text（字幕）必须完全一模一样，且不超过 {char_limit(per_shot)} 个汉字；"
+            "价格与优惠在全片口播里只说一次（放在成品高光镜头），且与锁定事实一致，价格用阿拉伯数字写（如“22元”）；收尾镜头会自动叠加带价格和优惠的字卡，"
+            "所以收尾口播不要再报价格/优惠，改成一句行动号召（如“下午路过，进来坐坐”）。"
+            "set_zh 写全片统一的布景与道具（一句中文：桌面材质、杯垫、吸管样式、背景），每个镜头的画面都必须沿用它。"
             "overlay_badge_text 为可选贴片短语（≤10字），价格贴片写成“¥数字”。"
             "photo_elements_zh 写画面中来自商家照片的元素，ai_elements_zh 写 AI 补充的场景元素。"
-            "keyframe_prompt 与 video_prompt 用英文，描述画面与运动，不要出现任何文字/Logo。输出 JSON："
-            '{"shots":[{"shot_type":"process|hero|outro","title":"短标题","duration_sec":5,"camera_scale":"景别",'
+            "【镜头动作库】每个镜头必须从下面的动作库里选一个 recipe（填 id），镜头的景别、运镜和动作都由它决定，"
+            "不要自己发明其他动作；visual_description_zh 和口播围绕所选动作来写。同一个 recipe 尽量不重复使用，"
+            "第 1 镜优先选标注“适合开场”的；优先选没有“较难”标注的动作，“较难”的全片最多用 1 个。\n"
+            f"{shot_recipes.menu_text(recipes)}\n"
+            f"transition_in 从 {'/'.join(STORY_TRANSITIONS)} 中选（第 1 镜留空），keywords 为字幕中需要高亮的 1-2 个词（卖点或价格，必须原样出现在 subtitle_text 中）。"
+            "keyframe_prompt 用英文描述首帧静态画面（不要堆砌 cinematic/high quality 这类空词），video_prompt 用英文描述运动；都不要出现任何文字/Logo。"
+            "ref_mode=product 的镜头里，keyframe_prompt/video_prompt 提到成品时只写 the drink from the reference photo，"
+            "不要自己描述成品的颜色、分层和装饰（外观以商家照片为准，自己描述容易和照片冲突）。输出 JSON："
+            f'{{"set_zh":"统一布景与道具","shots":[{{"shot_type":"process|hero|outro","title":"短标题","duration_sec":{per_shot},"camera_scale":"景别",'
             '"camera_movement":"运镜","visual_description_zh":"画面说明","director_intent_zh":"为什么这样拍",'
             '"photo_elements_zh":"","ai_elements_zh":"","narration_text":"","subtitle_text":"","overlay_badge_text":"",'
-            '"keyframe_prompt":"","video_prompt":""}]}',
+            '"keyframe_prompt":"","video_prompt":"","recipe":"动作库 id",'
+            '"transition_in":"","keywords":[]}]}}',
             purpose="generate_storyboard",
         )
-        shots = [s.model_dump() for s in out.shots]
+        shots = [s.model_dump() for s in out.shots][:count]
+        if len(shots) != count:
+            shots = _mock_storyboard(brief, concept, count)
+        set_zh = (out.set_zh or "").strip()
     else:
-        shots = _mock_storyboard(brief, concept)
+        shots = _mock_storyboard(brief, concept, count)
+        set_zh = "浅色木质桌面，圆形米色石质杯垫，窗边自然光与少量绿植虚化背景"
     for s in shots:
-        s["duration_sec"] = max(3, min(5, int(s.get("duration_sec") or 5)))
+        if s.get("shot_type") not in ("process", "hero", "outro"):
+            s["shot_type"] = "process"
+    shot_recipes.apply(shots, recipes)
+    for i, s in enumerate(shots):
+        s["duration_sec"] = max(3, min(5, per_shot + int(i < extra)))
         lim = char_limit(s["duration_sec"])
-        s["narration_text"] = s["narration_text"][:lim]
-        s["subtitle_text"] = (s.get("subtitle_text") or s["narration_text"])[:lim]
+        unified_line = clip_text(s.get("narration_text") or s.get("subtitle_text") or "", lim)
+        s["narration_text"] = unified_line
+        s["subtitle_text"] = unified_line
         if s["shot_type"] not in ("process", "hero", "outro"):
             s["shot_type"] = "process"
+        if s["shot_type"] in ("hero", "outro"):
+            s["ref_mode"] = "product"
+        s["ref_mode"] = s.get("ref_mode") if s.get("ref_mode") in ("product", "none") else "product"
+        if s.get("transition_in") not in STORY_TRANSITIONS:
+            s["transition_in"] = "fade" if s.get("transition_in") else ""
+        if s["shot_type"] in ("hero", "outro"):
+            # the finished product must look like the photo: no stirring/mixing in the money shots
+            if _ALTERS_PRODUCT_RE.search(s.get("primary_action") or ""):
+                s["primary_action"] = "光线在杯身上缓缓流动，成品轻轻反光" if s["shot_type"] == "hero" else "镜头缓慢拉远，桌面与窗边环境逐渐露出"
+            if _ALTERS_PRODUCT_RE.search(s.get("end_state") or ""):
+                s["end_state"] = "成品完整居中，外观与商家照片一致" if s["shot_type"] == "hero" else "成品位于画面下半部，上方留出干净背景"
+        # "二十二块" -> "22块": the subtitle shows digits, keyword highlight and fact checks match the brief
+        line = _digit_price(s["narration_text"], brief)
+        s["narration_text"] = s["subtitle_text"] = line
+    _dedupe_price_line(shots, brief)
+    for s in shots:
+        sub = s.get("subtitle_text") or ""
+        s["keywords"] = [k for k in (s.get("keywords") or []) if isinstance(k, str) and k and k in sub][:2]
+    return shots, set_zh
+
+
+_CN_DIGITS = "零一二三四五六七八九"
+
+
+def _cn_int(n: int) -> list[str]:
+    """Spoken Chinese forms of 0-999 (e.g. 22 -> 二十二, 12 -> 十二/一十二, 2 -> 二/两)."""
+    if n < 10:
+        return [_CN_DIGITS[n]] + (["两"] if n == 2 else [])
+    if n < 100:
+        t, o = divmod(n, 10)
+        tail = _CN_DIGITS[o] if o else ""
+        return [f"{_CN_DIGITS[t]}十{tail}"] + ([f"十{tail}"] if t == 1 else [])
+    if n < 1000:
+        h, r = divmod(n, 100)
+        if r == 0:
+            rest = [""]
+        elif r < 10:
+            rest = [f"零{_CN_DIGITS[r]}"]
+        else:
+            rest = [f"{_CN_DIGITS[r // 10]}十{_CN_DIGITS[r % 10] if r % 10 else ''}"]
+        return [f"{c}百{x}" for c in ([_CN_DIGITS[h]] + (["两"] if h == 2 else [])) for x in rest]
+    return []
+
+
+def _digit_price(text: str, brief) -> str:
+    num = price_number(getattr(brief, "price_text", "") or "")
+    if not text or not num or not num.isdigit():
+        return text
+    for cn in sorted(_cn_int(int(num)), key=len, reverse=True):
+        text = re.sub(f"{cn}(?=[块元])", num, text)
+    return text
+
+
+def _mentions_offer(text: str, brief) -> bool:
+    num = price_number(getattr(brief, "price_text", "") or "")
+    promo = (getattr(brief, "promo_text", "") or "").strip()
+    return bool((num and num in text) or (promo and promo[-4:] in text))
+
+
+def _dedupe_price_line(shots: list[dict], brief) -> None:
+    """The outro card always shows price + promo. If the price was already spoken earlier, the outro line
+    becomes a call-to-action instead of a third repetition of the same offer."""
+    if len(shots) < 2:
+        return
+    last = shots[-1]
+    if not _mentions_offer(last.get("narration_text") or "", brief):
+        return
+    if not any(_mentions_offer(s.get("narration_text") or "", brief) for s in shots[:-1]):
+        return
+    lim = char_limit(last["duration_sec"])
+    shop = (getattr(brief, "shop_name", "") or "").strip()
+    line = next((c for c in (f"路过{shop}，进来坐坐", "下午路过，进来坐坐", "路过来一杯") if len(c) <= lim), "路过来一杯")
+    last["narration_text"] = last["subtitle_text"] = line
+    last["overlay_badge_text"] = ""
+
+
+def _mock_storyboard(brief, concept, shot_count: int = 4) -> list[dict]:
+    base = _mock_storyboard_base(brief, concept)
+    extra = [
+        {"ref_mode": "none", "primary_action": "桂花与原料轻轻撒落在木桌上，细小颗粒弹跳后静止", "end_state": "原料散落在阳光里的桌面上", "transition_in": ""},
+        {"ref_mode": "product", "primary_action": "燕麦奶成股注入，表面泛起涟漪，分层缓缓形成", "end_state": "杯中分层清晰稳定", "transition_in": "fade"},
+        {"ref_mode": "product", "primary_action": "杯壁的冷凝水珠在光里闪烁，镜头缓慢小幅环绕", "end_state": "成品居中，光线柔和勾边", "transition_in": "zoomin"},
+        {"ref_mode": "product", "primary_action": "镜头缓慢拉远，露出温馨的店内一角", "end_state": "成品位于画面下三分之一，上方留白", "transition_in": "fade"},
+    ]
+    for s, e in zip(base, extra):
+        s.update(e)
+    name = brief.name or "新品"
+    light = concept.style_bible.get("lighting", "")
+    pos = concept.style_bible.get("positive", "")
+    vf = brief.visual_features or "the drink"
+    bonus_pool = [
+        {
+            "shot_type": "process", "title": "插入吸管", "duration_sec": 4, "camera_scale": "特写", "camera_movement": "固定机位",
+            "visual_description_zh": f"一根吸管缓缓插入{name}，表面奶泡轻轻下陷又回弹",
+            "director_intent_zh": "用插吸管的小动作增加互动感与入口前的期待",
+            "photo_elements_zh": "杯身与饮品色泽参考你的照片", "ai_elements_zh": "插吸管动态为 AI 生成",
+            "narration_text": "吸管一插，奶泡软软弹回来", "subtitle_text": "吸管一插，奶泡软软弹回来", "overlay_badge_text": "",
+            "keyframe_prompt": f"Close-up of a straw about to enter the drink from the reference photo, {light}, {pos}, vertical 9:16",
+            "video_prompt": f"A straw slowly slides into the foam, the foam dips and springs back, static camera, {light}",
+            "ref_mode": "product", "primary_action": "吸管缓缓插入，奶泡轻轻下陷又回弹", "end_state": "吸管立在杯中，成品外观不变", "transition_in": "fade", "keywords": [],
+        },
+        {
+            "shot_type": "process", "title": "阳光桌面氛围", "duration_sec": 4, "camera_scale": "中景", "camera_movement": "缓慢推近",
+            "visual_description_zh": "自然光透过玻璃窗洒在浅木桌面上，光影斑驳，营造松弛的下午茶氛围",
+            "director_intent_zh": "建立小店空间感，让观众产生想坐下来打卡的冲动",
+            "photo_elements_zh": "", "ai_elements_zh": "窗边光影与桌角布置为 AI 补充",
+            "narration_text": "午后阳光正好，坐下来歇一会", "subtitle_text": "午后阳光正好，来坐一会", "overlay_badge_text": "",
+            "keyframe_prompt": f"Sunlit minimalist cafe wooden table by the window with soft leaf shadows, {light}, {pos}, vertical 9:16",
+            "video_prompt": f"Slow push-in across warm window light on wooden cafe table, gentle leaf shadow sway, {light}",
+            "ref_mode": "none", "primary_action": "窗边斑驳树影在桌面轻轻晃动", "end_state": "温暖干净的桌角画面", "transition_in": "fade", "keywords": [],
+        },
+        {
+            "shot_type": "process", "title": "举杯打卡", "duration_sec": 4, "camera_scale": "中近景", "camera_movement": "缓慢推近",
+            "visual_description_zh": f"手轻轻举起{name}迎向窗边自然光，透明杯身通透发光",
+            "director_intent_zh": "模拟真实顾客打卡视角，增强代入感与出片欲",
+            "photo_elements_zh": "成品杯外观锁定你的照片", "ai_elements_zh": "手部动作与逆光氛围为 AI 补充",
+            "narration_text": "随手一拍，阳光下超有质感", "subtitle_text": "随手一拍，阳光下超通透", "overlay_badge_text": "",
+            "keyframe_prompt": f"Hand gently holding up {vf} toward warm window sunlight, glowing layers, {light}, {pos}, vertical 9:16",
+            "video_prompt": f"Gentle lift of the glass catching warm backlight, subtle sparkle, {light}",
+            "ref_mode": "product", "primary_action": "手将杯子轻轻抬高，光透过杯身", "end_state": "逆光下分层晶莹剔透", "transition_in": "smoothleft", "keywords": [],
+        },
+        {
+            "shot_type": "process", "title": "顶部装饰特写", "duration_sec": 3, "camera_scale": "微距特写", "camera_movement": "移焦",
+            "visual_description_zh": f"微距聚焦{name}顶部的奶泡与点缀细节，质感绵密细腻",
+            "director_intent_zh": "用顶部细腻质感做视觉过渡，强化新鲜现做印象",
+            "photo_elements_zh": "顶部装饰参考你的照片", "ai_elements_zh": "浅景深柔焦背景为 AI 补充",
+            "narration_text": "奶泡绵密，每一口都很细腻", "subtitle_text": "奶泡绵密，口感很细腻", "overlay_badge_text": "",
+            "keyframe_prompt": f"Macro close-up of creamy foam top and garnish on {vf}, shallow depth of field, {light}, {pos}, vertical 9:16",
+            "video_prompt": f"Subtle rack focus across creamy foam top and garnish, {light}",
+            "ref_mode": "product", "primary_action": "焦点从杯沿缓缓移至顶部绵密奶泡", "end_state": "顶部细节清晰锐利", "transition_in": "fadewhite", "keywords": [],
+        },
+    ]
+    count = max(2, min(8, int(shot_count or 4)))
+    if count == 2:
+        shots = [dict(base[2]), dict(base[3])]
+        shots[0]["transition_in"] = ""
+    elif count == 3:
+        shots = [dict(base[0]), dict(base[2]), dict(base[3])]
+    elif count == 4:
+        shots = [dict(x) for x in base]
+    else:
+        extras = [dict(bonus_pool[i % len(bonus_pool)]) for i in range(count - 4)]
+        shots = [dict(base[0]), dict(base[1]), *extras, dict(base[2]), dict(base[3])]
+    per_shot = 5 if count <= 5 else (4 if count <= 7 else 3)
+    for idx, s in enumerate(shots):
+        s["duration_sec"] = per_shot
+        if idx == 0:
+            s["transition_in"] = ""
+    price_n = price_number(brief.price_text)
+    hero = next((s for s in shots if s["shot_type"] == "hero"), None)
+    if price_n and hero:
+        hero["keywords"] = [k for k in (f"{price_n}元",) if k in hero["subtitle_text"]]
     return shots
 
 
-def _mock_storyboard(brief, concept) -> list[dict]:
+def _mock_storyboard_base(brief, concept) -> list[dict]:
     name = brief.name or "新品"
     sp = brief.selling_points + ["口感顺滑", "值得一试"]
     ing = brief.ingredients or ["原料"]
@@ -399,34 +677,166 @@ def _mock_storyboard(brief, concept) -> list[dict]:
 
 
 # ================================================================ prompts
-def keyframe_prompt(shot, style: dict) -> str:
+def keyframe_prompt(shot, style: dict, anchors: str = "") -> str:
+    product = bool(shot.ref_asset_id)
+    if product:
+        return _edit_keyframe_prompt(shot, style)
+    # The reference image is the single source of truth for the product's look. Text descriptions of the
+    # product (ours or the LLM's) can be wrong, so they are labelled as notes that lose to the image.
     keep = (
-        " Keep the product's cup shape, colors, layers and garnish exactly as in the reference photo."
-        if shot.ref_asset_id else ""
+        " The product must look exactly like the one in the reference image: same container, the same liquid colors"
+        " in the same top-to-bottom order, the same ice, garnish and straw."
+        + (f" Reference notes: {anchors}." if anchors else "")
+        + " If any text here conflicts with the reference image, follow the reference image."
+        if product else
+        " Do not show the finished drink/package; focus on the ingredients and the scene described."
+    )
+    set_line = f" Set and props (identical in every shot): {style['set']}." if style.get("set") else ""
+    outro = (
+        " Composition: product in the lower half of the frame, upper 45% is clean uncluttered background."
+        if getattr(shot, "shot_type", "") == "outro" else ""
     )
     # The Chinese description is what the merchant edits; it is authoritative for the scene.
     return (
         f"画面：{shot.visual_description_zh}（景别：{shot.camera_scale}）。\n"
-        f"{shot.keyframe_prompt}. Style: {style.get('lighting', '')}; {style.get('camera', '')}; {style.get('positive', '')}."
-        f"{keep} Vertical 9:16 composition. No text, no letters, no logo, no watermark."
+        f"{shot.keyframe_prompt}. Shot size: {shot.camera_scale} (takes priority over the style look)."
+        f" Lighting: {style.get('lighting', '')}. Look: {style.get('camera', '')}.{set_line}{outro}"
+        f"{keep} Vertical 9:16 composition. Clean image without any text, letters, logo or watermark."
     )
 
 
-def video_prompt(shot, style: dict) -> str:
-    return (
-        f"{shot.video_prompt}. 画面：{shot.visual_description_zh}。Camera: {shot.camera_movement}. Lighting: {style.get('lighting', '')}. "
-        f"Mood: {style.get('positive', '')}. Keep the product shape stable and realistic. "
-        f"Avoid: {style.get('negative', 'text, logo, watermark')}, any text or subtitles."
-    )
+def _edit_keyframe_prompt(shot, style: dict) -> str:
+    """Product shots are made by *editing* the merchant photo, not by redrawing the product.
+
+    Redrawing from a text description is what produced a different drink in every shot. An edit
+    instruction keeps the real product and only changes framing, set and light. The product's look is
+    deliberately not described in text here: any description can contradict the photo.
+    """
+    r = shot_recipes.get(getattr(shot, "recipe", ""))
+    frame = r.frame if r else ""
+    if getattr(shot, "shot_type", "") == "outro" and not frame:
+        frame = "商品放在画面下半部，上方约 45% 是干净、少杂物的虚化背景"
+    lines = [
+        "以图1为基础进行编辑。图1中的商品是商家实拍的真实商品，必须原样保留：容器形状和比例、"
+        "液体或主体的颜色及从上到下的层次、冰块、顶部装饰、吸管等全部与图1一致，不重新设计、不增减元素。",
+        "只改变以下内容：",
+        f"- 景别：{shot.camera_scale or '近景'}" + (f"；构图：{frame}" if frame else ""),
+        f"- 画面：{shot.visual_description_zh.rstrip('。')}",
+    ]
+    if style.get("set"):
+        lines.append(f"- 布景与道具：{style['set'].rstrip('。')}")
+    if style.get("lighting"):
+        lines.append(f"- 光线：{style['lighting']}")
+    if shot.keyframe_prompt:
+        lines.append(f"- 场景补充：{shot.keyframe_prompt.strip().rstrip('.')}")
+    lines.append("竖构图 9:16，真实摄影质感，景深自然。画面里没有任何文字、字母、Logo 和水印。")
+    return "\n".join(lines)
+
+
+def video_prompt(shot, style: dict, anchors: str = "", feedback: str = "") -> str:
+    """Seedance prompt following the official structure: subject -> timed beats -> light -> locks.
+
+    One dominant action and one camera move; describe the visible consequence of the action;
+    no empty adjectives; constraints phrased positively (Seedance 1.x ignores negative prompts).
+    """
+    d = int(shot.duration_sec or 5)
+    t1 = max(1, round(d * 0.6))
+    product = getattr(shot, "ref_mode", "product") == "product" and bool(shot.ref_asset_id)
+    action = (getattr(shot, "primary_action", "") or shot.visual_description_zh).rstrip("。")
+    end_state = (getattr(shot, "end_state", "") or "").rstrip("。")
+    lines = [
+        ("为图片1中的商品生成视频，商品外观以图片1为准。" + (f"外观要点：{anchors.rstrip('。')}。" if anchors else "")) if product
+        else "根据首帧画面生成视频。",
+        f"{d}秒竖屏，{shot.camera_scale or '近景'}。",
+        f"0-{t1}秒：{action}；镜头{shot.camera_movement or '缓慢推近'}。",
+        f"{t1}-{d}秒：动作自然收势，镜头保持平稳" + (f"，结束画面：{end_state}。" if end_state else "。"),
+        f"光线：{style.get('lighting', '自然光')}。",
+    ]
+    if style.get("set"):
+        lines.append(f"布景与道具：{style['set'].rstrip('。')}，全程不变。")
+    if getattr(shot, "shot_type", "") == "outro":
+        lines.append("商品始终位于画面下半部，上方留出干净背景。")
+    if product:
+        # Only lock the liquid when the action doesn't move it; otherwise the prompt contradicts itself.
+        if _LIQUID_CHANGE_RE.search(f"{action}{end_state}"):
+            lines.append("商品锁定：容器的轮廓、形状和装饰全程保持一致，不变形、不漂移、不出现重影；液体只按上面的动作变化。")
+        else:
+            lines.append("商品锁定：商品全程保持相同的轮廓、形状、颜色层次和装饰，不变形、不漂移、不出现重影。")
+    r = shot_recipes.get(getattr(shot, "recipe", ""))
+    if r:
+        # recipe wording is concrete and tested; it replaces the LLM's free-form motion text
+        lines.append(f"运动要求：{r.motion}。")
+        if r.camera != "固定机位":
+            lines.append(f"镜头的{r.camera}要清楚可见，不要做成静止画面。")
+    if feedback.strip():
+        # re-take requested by the merchant or by video QC; must win over the recipe defaults
+        lines.append(f"本次重拍的修改意见（优先满足）：{feedback.strip().rstrip('。')}。")
+    lines.append("画面干净，没有任何文字、字幕、Logo 和水印。")
+    if shot.video_prompt and not r:
+        lines.append(f"Motion reference: {shot.video_prompt.strip().rstrip('.')}.")
+    return "\n".join(lines)
 
 
 CHIP_MAP = {
     "画面更明亮自然": ("brighter, airy natural daylight, lifted shadows", "提亮了整体光线，改为更通透的自然日光"),
     "动作更缓慢丝滑": ("slower, smoother and more graceful motion", "放慢了运动速度，让动作更丝滑"),
     "特写拉近商品": ("tighter close-up framing on the product", "把镜头推得更近，商品占画面更大"),
-    "突出桂花细节": ("emphasize golden osmanthus petals in sharp detail", "加强了桂花花瓣的细节与出镜"),
     "背景更干净简约": ("cleaner, minimal background with fewer props", "简化了背景，减少杂物"),
+    "色调更温暖": ("warmer color temperature, golden-hour tones", "整体色调调得更暖"),
 }
+_DETAIL_RE = re.compile(r"^突出(.{1,8})细节$")
+
+
+def edit_chips(brief) -> list[str]:
+    """Quick-edit chips tailored to the current product (no hard-coded product words)."""
+    focus = [x for x in ((brief.ingredients or []) + (brief.selling_points or [])) if x and len(x) <= 6] if brief else []
+    chips = ["画面更明亮自然", "特写拉近商品"]
+    if focus:
+        chips.append(f"突出{focus[0]}细节")
+    chips += ["动作更缓慢丝滑", "背景更干净简约", "色调更温暖"]
+    return chips
+
+
+def _chip(c: str) -> tuple[str, str] | None:
+    if c in CHIP_MAP:
+        return CHIP_MAP[c]
+    m = _DETAIL_RE.match(c)
+    if m:
+        return f"emphasize the {m.group(1)} in sharp, appetizing detail", f"加强了「{m.group(1)}」的细节与出镜"
+    return None
+
+
+class KeyframeRewriteOut(BaseModel):
+    keyframe_prompt: str
+    visual_description_zh: str
+    change_summary_zh: str
+
+
+async def rewrite_keyframe(shot, style: dict, feedback: str, chips: list[str]) -> tuple[str, str, str]:
+    """Merchant feedback on a keyframe -> minimal edit of the still-image prompt (no blind re-rolls)."""
+    if _use_real_llm():
+        out = await llm_json(
+            KeyframeRewriteOut,
+            "你是商业摄影提示词优化助手。根据商家的中文修改意见，对首帧画面做最小必要修改：只改意见涉及的部分，其余保持。" + FACT_RULES,
+            f"镜头：{shot.title}\n原画面说明：{shot.visual_description_zh}\n原英文首帧提示词：{shot.keyframe_prompt}\n"
+            f"Style Bible：{json.dumps(style, ensure_ascii=False)}\n快捷指令：{'、'.join(chips) or '无'}\n商家意见：{feedback or '无'}\n"
+            '输出 JSON：{"keyframe_prompt":"修改后的英文首帧提示词","visual_description_zh":"修改后的中文画面说明",'
+            '"change_summary_zh":"一两句大白话告诉老板这次改了什么"}',
+            purpose="rewrite_keyframe",
+        )
+        return out.keyframe_prompt, out.visual_description_zh, out.change_summary_zh
+    add_en, add_zh = [], []
+    for c in chips:
+        hit = _chip(c)
+        if hit:
+            add_en.append(hit[0])
+            add_zh.append(hit[1])
+    desc = shot.visual_description_zh
+    if feedback:
+        add_en.append(f"merchant request: {feedback}")
+        add_zh.append(f"按你的意见「{feedback}」调整了画面")
+        desc = f"{desc}（调整：{feedback}）"
+    return shot.keyframe_prompt + (". " + ", ".join(add_en) if add_en else ""), desc, "；".join(add_zh) or "保持原设计重画一张"
 
 
 async def rewrite_video_prompt(shot, style: dict, feedback: str, chips: list[str]) -> tuple[str, str]:
@@ -442,9 +852,10 @@ async def rewrite_video_prompt(shot, style: dict, feedback: str, chips: list[str
         return out.video_prompt, out.change_summary_zh
     add_en, add_zh = [], []
     for c in chips:
-        if c in CHIP_MAP:
-            add_en.append(CHIP_MAP[c][0])
-            add_zh.append(CHIP_MAP[c][1])
+        hit = _chip(c)
+        if hit:
+            add_en.append(hit[0])
+            add_zh.append(hit[1])
     if feedback:
         add_en.append(f"user request: {feedback}")
         add_zh.append(f"按你的意见「{feedback}」调整了画面")

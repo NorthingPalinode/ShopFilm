@@ -1,0 +1,151 @@
+"""Read-only phone share routes scoped to a project's unguessable link."""
+from __future__ import annotations
+
+import secrets
+import socket
+from html import escape
+from ipaddress import IPv4Address, ip_address
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..config import STORAGE_DIR
+from ..db import get_db
+from ..models import ExportJob, MediaAsset, Project
+from ..services.media import abs_path
+from ..services.ops import get_project, publish_signature, render_signature
+from ..services.publish import PLATFORMS
+
+router = APIRouter()
+HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
+
+
+def lan_ip() -> str | None:
+    addresses = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("1.1.1.1", 9))
+            addresses.append(sock.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        addresses.extend(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        pass
+    for address in addresses:
+        ip = ip_address(address)
+        if isinstance(ip, IPv4Address) and ip.is_private and not ip.is_loopback and not ip.is_link_local:
+            return address
+    return None
+
+
+def _ready_video(db: Session, p: Project, export_only: bool = False) -> tuple[Path | None, bool]:
+    signature = render_signature(db, p)
+    kinds = ("export",) if export_only else ("export", "preview")
+    job = db.scalar(select(ExportJob).where(
+        ExportJob.project_id == p.id, ExportJob.status == "succeeded", ExportJob.signature == signature,
+        ExportJob.kind.in_(kinds),
+    ).order_by((ExportJob.kind == "export").desc(), ExportJob.created_at.desc()).limit(1))
+    path = abs_path(db.get(MediaAsset, job.output_asset_id)) if job and job.output_asset_id else None
+    return path, bool(job and job.kind == "export")
+
+
+def _shared_project(db: Session, token: str) -> Project:
+    p = db.scalar(select(Project).where(Project.share_token == token))
+    if not p or not p.publish_pack or not all(key in p.publish_pack for key in PLATFORMS):
+        raise HTTPException(404, "分享链接无效")
+    return p
+
+
+@router.post("/api/projects/{pid}/share")
+def make_link(pid: str, request: Request, db: Session = Depends(get_db)):
+    p = get_project(db, pid)
+    video, _ = _ready_video(db, p)
+    if not video or not video.is_file() or not p.publish_pack or not all(key in p.publish_pack for key in PLATFORMS):
+        raise HTTPException(409, "成片和双平台文案就绪后才可分享")
+    if p.publish_pack.get("signature") != publish_signature(db, p):
+        raise HTTPException(409, "作品已变更，请先更新发布文案")
+    host = lan_ip()
+    if not host:
+        raise HTTPException(503, "未找到局域网地址，请将电脑连接到局域网")
+    if not p.share_token:
+        p.share_token = secrets.token_urlsafe(24)
+        db.commit()
+    port = request.scope["server"][1]
+    return {"url": f"http://{host}:{port}/s/{p.share_token}"}
+
+
+@router.get("/s/{token}", response_class=HTMLResponse)
+def share_page(token: str, db: Session = Depends(get_db)):
+    p = _shared_project(db, token)
+    path, has_export = _ready_video(db, p)
+    if not path:
+        raise HTTPException(409, "作品已变更，请刷新成片预览")
+    sections = []
+    for platform, (name, ratio) in PLATFORMS.items():
+        pack = p.publish_pack[platform]
+        title = pack["titles"][0] if pack["titles"] else p.title
+        tags = " ".join("#" + tag for tag in pack["hashtags"])
+        body = f'{pack["body"]}\n\n{tags}'
+        copy = escape(f'{title}\n\n{body}')
+        alternates = "".join(f'<option value="{escape(alt)}">{escape(alt)}</option>' for alt in pack["titles"])
+        cover = f'<a href="{token}/cover/{platform}" download>下载封面 · {ratio}</a>' if pack.get("cover_url") else ""
+        sections.append(f'<section data-body="{escape(body)}"><h2>{name}</h2><label>标题 <select>{alternates}</select></label>'
+                        f'<textarea readonly aria-label="{name}发布文案">{copy}</textarea>'
+                        f'<div><button type="button">复制文案</button>{cover}</div></section>')
+    download = f'<a href="{token}/video?download=true" download>下载 1080P 成片</a>' if has_export else '<p>电脑端导出后，可以在这里下载 1080P 成片。</p>'
+    page = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{escape(p.title)} · 小店导演</title><style>
+body{{margin:0;background:#F7F2EC;color:#3A2418;font:16px/1.6 system-ui,sans-serif}}
+main{{max-width:540px;margin:auto;padding:16px}}h1{{line-height:1.2}}h2{{margin-top:0;font-size:20px}}
+video{{display:block;width:min(100%,310px);aspect-ratio:9/16;margin:0 auto 16px;background:#3A2418;border-radius:20px}}
+section{{background:#FFFDFA;border:1px solid #EADFD3;border-radius:16px;padding:14px;margin:16px 0}}
+textarea{{box-sizing:border-box;width:100%;min-height:160px;border:1px solid #D6C5B3;border-radius:10px;
+padding:10px;font:inherit;color:inherit;background:#F7F2EC}}
+select{{box-sizing:border-box;max-width:100%;margin-bottom:10px;padding:6px;border:1px solid #D6C5B3;
+border-radius:8px;font:inherit;color:inherit;background:#FFFDFA}}
+button,a{{display:inline-block;margin:8px 8px 0 0;padding:8px 12px;border:0;border-radius:10px;
+background:#5A3726;color:#FFF8F0;font:inherit;text-decoration:none}}
+</style><main><h1>{escape(p.title)}</h1>
+<video src="{token}/video" controls playsinline preload="metadata"></video>
+{download}{''.join(sections)}
+</main><script>
+document.querySelectorAll("section select").forEach(select => select.addEventListener("change", () => {{
+  const section = select.closest("section");
+  section.querySelector("textarea").value = select.value + "\\n\\n" + section.dataset.body;
+}}));
+document.querySelectorAll("button").forEach(button => button.addEventListener("click", async () => {{
+  const text = button.closest("section").querySelector("textarea");
+  let copied = false;
+  try {{
+    if (navigator.clipboard) {{ await navigator.clipboard.writeText(text.value); copied = true; }}
+    else {{ text.focus(); text.select(); copied = document.execCommand("copy"); }}
+  }} catch {{}}
+  button.textContent = copied ? "已复制" : "请长按文案复制";
+}}));
+</script></html>"""
+    return HTMLResponse(page, headers=HEADERS)
+
+
+@router.get("/s/{token}/video")
+def share_video(token: str, download: bool = False, db: Session = Depends(get_db)):
+    path, _ = _ready_video(db, _shared_project(db, token), export_only=download)
+    if not path or not path.is_file():
+        raise HTTPException(404, "成片不存在")
+    return FileResponse(path, media_type="video/mp4", filename=path.name if download else None, headers=HEADERS)
+
+
+@router.get("/s/{token}/cover/{platform}")
+def share_cover(token: str, platform: str, db: Session = Depends(get_db)):
+    p = _shared_project(db, token)
+    pack = p.publish_pack.get(platform) if platform in PLATFORMS else None
+    if not pack or not pack.get("cover_url"):
+        raise HTTPException(404, "封面不存在")
+    path = STORAGE_DIR / "covers" / Path(pack["cover_url"]).name
+    if not path.is_file():
+        raise HTTPException(404, "封面不存在")
+    return FileResponse(path, media_type="image/jpeg", filename=path.name, headers=HEADERS)

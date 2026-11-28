@@ -1,89 +1,142 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import {
-  AlertTriangle, CheckCircle2, ChevronDown, Circle, Download, Film, GitCompare, Music, PenLine, RefreshCw, ShieldCheck, Sparkles, Wand2,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  Film,
+  GitCompare,
+  Mic,
+  Music,
+  Pause,
+  PenLine,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Wand2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ProjectVideoMenu, ProjectVoiceMenu } from "../components/ProductionControls";
 import { Badge, Button, Card, Spinner, errMsg, inputCls, toast } from "../components/ui";
 import { api } from "../lib/api";
 import { fmtSec, useDebounced, useProjectAction } from "../lib/hooks";
 import type { ProjectState, Shot, Task } from "../lib/types";
 import { TextRow, charLimit, useShotDraft } from "./Step3Storyboard";
-import { CostPanel, activeVideo, latestVideo } from "./Step4Generate";
+import { GenerationSummary, activeVideo, latestVideo } from "./Step4Generate";
 
-const CHIPS = ["画面更明亮自然", "动作更缓慢丝滑", "特写拉近商品", "突出桂花细节", "背景更干净简约"];
-type Tab = "shot" | "text" | "export";
+type Tab = "shot" | "text" | "audio" | "export";
 
 export default function Step5Edit({ data }: { data: ProjectState }) {
   const [sel, setSel] = useState(0);
   const [tab, setTab] = useState<Tab>("shot");
   const [seekTo, setSeekTo] = useState<{ t: number; n: number } | null>(null);
-  const shot = data.shots[Math.min(sel, data.shots.length - 1)];
+  const safeSel = Math.min(sel, Math.max(0, data.shots.length - 1));
+  const shot = data.shots[safeSel];
 
   const pick = (i: number) => {
     setSel(i);
-    setSeekTo({ t: data.shots[i].start, n: Date.now() });
+    if (data.shots[i]) setSeekTo({ t: data.shots[i].start, n: Date.now() });
   };
 
   return (
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_440px]">
-      <div className="flex flex-col items-center">
-        <PreviewPlayer data={data} seekTo={seekTo} onShotChange={setSel} />
-        <div className="mt-5 flex w-full max-w-3xl gap-3 overflow-x-auto pb-2 scrollbar-thin">
-          {data.shots.map((s, i) => {
-            const v = activeVideo(s);
-            return (
-              <button
-                key={s.id}
-                onClick={() => pick(i)}
-                className={clsx(
-                  "relative w-24 shrink-0 overflow-hidden rounded-xl border-2 transition",
-                  i === sel ? "border-ai shadow-lg shadow-ai/20" : "border-transparent opacity-80 hover:opacity-100",
-                )}
-              >
-                <div className="aspect-[9/16] bg-oat">{s.keyframe_url && <img src={s.keyframe_url} className="size-full object-cover" alt="" />}</div>
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-1.5 pb-1 pt-4 text-left text-[11px] text-white">
-                  {i + 1}. {s.title}
-                  <div className="text-[10px] opacity-80">
-                    {s.duration_sec}s {v ? `· v${v.version_no}` : "· 未生成"}
-                  </div>
-                </div>
-                {(s.video_stale || latestVideo(s)?.status === "running" || latestVideo(s)?.status === "pending") && (
-                  <span className="absolute right-1 top-1">
-                    {s.video_stale ? <AlertTriangle className="size-4 text-warn" /> : <Spinner className="text-white" />}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+    <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
+      {/* ---------------- Left: Sticky compact preview stage + integrated shot strip */}
+      <div className="w-full shrink-0 lg:sticky lg:top-[112px] lg:w-[356px] xl:w-[388px]">
+        <Card className="overflow-hidden p-4">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[13px] font-semibold text-coffee">成片预览</span>
+              <Badge tone="neutral">{data.shots.length} 镜 · {data.total_duration}s</Badge>
+            </div>
+            {shot && (
+              <span className="truncate text-[12px] text-muted">
+                当前：镜头 {safeSel + 1} · {shot.title}
+              </span>
+            )}
+          </div>
+
+          <PreviewPlayer data={data} seekTo={seekTo} onShotChange={setSel} />
+
+          {/* Shot timeline filmstrip directly docked beneath player */}
+          <div className="mt-4 border-t border-border-warm/80 pt-3">
+            <div className="mb-2 flex items-center justify-between text-[11.5px] text-muted">
+              <span>分镜轨道（点击定位）</span>
+              <span>同源渲染管线</span>
+            </div>
+            <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-thin">
+              {data.shots.map((s, i) => {
+                const v = activeVideo(s);
+                const busy = latestVideo(s)?.status === "running" || latestVideo(s)?.status === "pending";
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => pick(i)}
+                    className={clsx(
+                      "group relative w-[74px] shrink-0 overflow-hidden rounded-xl border-2 text-left transition",
+                      i === safeSel
+                        ? "border-coffee shadow-md shadow-coffee/20"
+                        : "border-transparent opacity-80 hover:border-strong hover:opacity-100",
+                    )}
+                  >
+                    <div className="aspect-[9/16] bg-subtle">
+                      {s.keyframe_url && <img src={s.keyframe_url} className="size-full object-cover" alt={s.title} />}
+                    </div>
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-1.5 pb-1 pt-5 text-surface">
+                      <div className="truncate text-[10.5px] font-medium leading-tight">
+                        {i + 1}. {s.title}
+                      </div>
+                      <div className="text-[9.5px] text-surface/80">
+                        {s.duration_sec}s {v ? `· v${v.version_no}` : "· 待生成"}
+                      </div>
+                    </div>
+                    {(s.video_stale || busy) && (
+                      <span className="absolute right-1 top-1 rounded-full bg-black/50 p-0.5">
+                        {s.video_stale ? <AlertTriangle className="size-3.5 text-warning" /> : <Spinner className="size-3 text-surface" />}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </Card>
       </div>
 
-      <Card className="h-fit overflow-hidden">
-        <div className="flex border-b border-line bg-cream/60">
+      {/* ---------------- Right: Spacious Editing Studio */}
+      <Card className="min-w-0 flex-1 overflow-hidden">
+        <div className="flex border-b border-border-warm bg-canvas/65 px-2 pt-2">
           {(
             [
-              ["shot", "单镜修改", Wand2],
+              ["shot", "单镜重拍", Wand2],
               ["text", "文案与贴片", PenLine],
+              ["audio", "配音与音乐", Music],
               ["export", "审核与导出", Film],
             ] as const
           ).map(([k, label, Icon]) => (
             <button
               key={k}
+              type="button"
               onClick={() => setTab(k)}
               className={clsx(
-                "flex flex-1 items-center justify-center gap-1.5 py-3 text-[13px] transition",
-                tab === k ? "border-b-2 border-brew bg-white font-semibold text-brew" : "text-muted hover:text-brew",
+                "flex flex-1 items-center justify-center gap-1.5 rounded-t-xl px-3 py-2.5 text-[13px] transition",
+                tab === k
+                  ? "border-b-2 border-coffee bg-surface font-semibold text-coffee shadow-card"
+                  : "text-muted hover:bg-surface/50 hover:text-coffee",
               )}
             >
-              <Icon className="size-3.5" />
-              {label}
+              <Icon className={clsx("size-3.5", tab === k ? "text-coffee" : "")} />
+              <span className="whitespace-nowrap">{label}</span>
             </button>
           ))}
         </div>
+
         <div className="p-5">
           {tab === "shot" && shot && <ShotPanel key={shot.id} shot={shot} data={data} />}
-          {tab === "text" && <TextPanel data={data} />}
+          {tab === "text" && <TextPanel data={data} selectedIndex={safeSel} onSelectShot={pick} />}
+          {tab === "audio" && <AudioPanel data={data} />}
           {tab === "export" && <ExportPanel data={data} />}
         </div>
       </Card>
@@ -109,11 +162,17 @@ function PreviewPlayer({
   const rendering = p?.status === "pending" || p?.status === "rendering";
   const url = p?.status === "succeeded" ? p.url : null;
   const [shownUrl, setShownUrl] = useState<string | null>(url);
+  const resume = useRef<{ t: number; playing: boolean } | null>(null);
+
   useEffect(() => {
-    if (url) setShownUrl(url);
+    if (url && url !== shownUrl) {
+      const v = ref.current;
+      if (v) resume.current = { t: v.currentTime, playing: !v.paused };
+      setShownUrl(url);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);
 
-  // Auto-refresh the preview when its inputs change (cheap: no generation calls).
   const trigger = useDebounced(async () => {
     try {
       await api.preview(id);
@@ -122,6 +181,7 @@ function PreviewPlayer({
       toast(errMsg(e));
     }
   }, 900);
+
   useEffect(() => {
     if (data.preview_stale && !rendering) trigger();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -145,13 +205,19 @@ function PreviewPlayer({
   const overlay = data.shots[idx]?.overlay_url;
 
   return (
-    <div className="w-full max-w-[380px]">
-      <div className="relative aspect-[9/16] overflow-hidden rounded-[28px] border-[6px] border-ink bg-ink shadow-2xl">
+    <div className="mx-auto w-full max-w-[292px] xl:max-w-[312px]">
+      <div className="relative aspect-[9/16] overflow-hidden rounded-[26px] border-[5px] border-ink bg-ink shadow-xl">
         {shownUrl ? (
           <video
             ref={ref}
-            key={shownUrl}
             src={shownUrl}
+            onLoadedMetadata={(e) => {
+              const r = resume.current;
+              if (!r) return;
+              resume.current = null;
+              e.currentTarget.currentTime = Math.min(r.t, e.currentTarget.duration || r.t);
+              if (r.playing) e.currentTarget.play().catch(() => undefined);
+            }}
             className="absolute inset-0 size-full object-cover"
             controls
             playsInline
@@ -159,28 +225,21 @@ function PreviewPlayer({
             onSeeked={(e) => setTime(e.currentTarget.currentTime)}
           />
         ) : (
-          <div className="absolute inset-0 flex items-center justify-center text-sm text-oat/70">
+          <div className="absolute inset-0 flex items-center justify-center text-sm text-subtle/70">
             {rendering ? "正在合成预览…" : "还没有预览"}
           </div>
         )}
-        {/* Same PNG that will be burned into the export */}
-        {overlay && <img src={overlay} className="pointer-events-none absolute inset-0 size-full" alt="" />}
+        {overlay && data.preview_stale && <img src={overlay} className="pointer-events-none absolute inset-0 size-full" alt="" />}
         {rendering && (
-          <div className="absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-black/60 px-3 py-1 text-[12px] text-white">
+          <div className="absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-black/65 px-3 py-1 text-[11.5px] text-surface backdrop-blur-sm">
             <Spinner className="size-3" /> 预览更新中
           </div>
         )}
       </div>
-      <div className="mt-2 flex items-center justify-between px-1 text-[12px] text-muted">
-        <span>
-          总时长 {data.total_duration}s · 字幕与贴片和导出成片使用同一张图
-        </span>
-        {p?.status === "failed" && <span className="text-bad">预览失败</span>}
-      </div>
       {p?.warnings?.length ? (
-        <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-warn">{p.warnings.join("；")}</div>
+        <div className="mt-2.5 rounded-lg bg-amber-50 px-3 py-2 text-[11.5px] leading-relaxed text-warning">{p.warnings.join("；")}</div>
       ) : null}
-      {p?.status === "failed" && <div className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-[12px] text-bad">{p.error}</div>}
+      {p?.status === "failed" && <div className="mt-2.5 rounded-lg bg-red-50 px-3 py-2 text-[11.5px] text-danger">{p.error}</div>}
     </div>
   );
 }
@@ -218,137 +277,160 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center gap-2">
-        <Badge tone="brew">镜头 {shot.order_index + 1}</Badge>
-        <span className="font-semibold text-brew">{shot.title}</span>
-        <span className="ml-auto text-[12px] text-muted">{shot.duration_sec}s</span>
-      </div>
-      <p className="text-[13px] leading-relaxed text-brew-soft">{shot.visual_description_zh}</p>
-
-      {shot.video_stale && (
-        <div className="flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-[12px] text-warn">
-          <AlertTriangle className="size-4 shrink-0" />
-          首帧已更换，当前视频基于旧首帧。
-          <Button size="sm" variant="outline" className="ml-auto" onClick={reshoot} disabled={!!busy}>
-            按新首帧重拍
-          </Button>
-        </div>
-      )}
-
-      {compare && active && (
-        <div className="rounded-xl border border-line p-3">
-          <div className="mb-2 flex items-center justify-between text-[12px] text-muted">
-            <span className="flex items-center gap-1">
-              <GitCompare className="size-3.5" /> 版本对比
-            </span>
-            <button className="hover:text-brew" onClick={() => setCompare(null)}>
-              收起
-            </button>
+    <div className="space-y-4">
+      <div className="grid gap-5 xl:grid-cols-[1.15fr_0.85fr]">
+        {/* Left: feedback & retake */}
+        <div className="space-y-4">
+          <div className="rounded-xl border border-border-warm bg-canvas/40 p-3.5">
+            <div className="flex items-center gap-2">
+              <Badge tone="brew">镜头 {shot.order_index + 1}</Badge>
+              <span className="font-semibold text-coffee">{shot.title}</span>
+              <span className="ml-auto text-[12px] text-muted">{shot.duration_sec}s</span>
+            </div>
+            <p className="mt-2 text-[13px] leading-relaxed text-secondary">{shot.visual_description_zh}</p>
           </div>
-          <CompareView a={active} b={compare} />
-          <Button size="sm" className="mt-3 w-full" onClick={() => select(compare)}>
-            改用 v{compare.version_no}
-          </Button>
-        </div>
-      )}
 
-      <div>
-        <h4 className="mb-2 text-[13px] font-semibold text-brew">想怎么改这个镜头？</h4>
-        <div className="flex flex-wrap gap-1.5">
-          {CHIPS.map((c) => {
-            const on = chips.includes(c);
-            return (
-              <button
-                key={c}
-                onClick={() => setChips(on ? chips.filter((x) => x !== c) : [...chips, c])}
-                className={clsx(
-                  "rounded-full border px-2.5 py-1 text-[12px] transition",
-                  on ? "border-ai bg-ai-soft text-ai" : "border-line bg-white text-brew hover:border-ai/50",
-                )}
+          {shot.video_stale && (
+            <div className="flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-[12px] text-warning">
+              <AlertTriangle className="size-4 shrink-0" />
+              首帧已更换，当前视频基于旧首帧。
+              <Button size="sm" variant="outline" className="ml-auto" onClick={reshoot} disabled={!!busy}>
+                按新首帧重拍
+              </Button>
+            </div>
+          )}
+
+          <div>
+            <h4 className="mb-2 text-[13px] font-semibold text-coffee">想怎么改这个镜头？</h4>
+            <div className="flex flex-wrap gap-1.5">
+              {data.edit_chips.map((c) => {
+                const on = chips.includes(c);
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setChips(on ? chips.filter((x) => x !== c) : [...chips, c])}
+                    className={clsx(
+                      "rounded-full border px-2.5 py-1 text-[12px] transition",
+                      on ? "border-coffee bg-accent-soft text-coffee font-medium" : "border-border-warm bg-surface text-coffee hover:border-coffee/50",
+                    )}
+                  >
+                    {c}
+                  </button>
+                );
+              })}
+            </div>
+            <textarea
+              className={clsx(inputCls, "mt-2.5 min-h-20 resize-none text-[13px]")}
+              placeholder="也可以直接说，例如：让燕麦奶倒入时的分层感更明显一点"
+              value={feedback}
+              onChange={(e) => setFeedback(e.target.value)}
+            />
+            <div className="mt-2.5 flex items-center gap-3">
+              <Button
+                variant="ai"
+                className="flex-1"
+                icon={<Sparkles className="size-4" />}
+                loading={regen.isPending}
+                disabled={!!busy || (!feedback.trim() && !chips.length) || !shot.keyframe_url}
+                onClick={() =>
+                  regen.mutate(undefined, {
+                    onSuccess: () => {
+                      setChips([]);
+                      setFeedback("");
+                    },
+                  })
+                }
               >
-                {c}
-              </button>
-            );
-          })}
-        </div>
-        <textarea
-          className={clsx(inputCls, "mt-2.5 min-h-16 resize-none text-[13px]")}
-          placeholder="也可以直接说，例如：让燕麦奶倒入时的分层感更明显一点"
-          value={feedback}
-          onChange={(e) => setFeedback(e.target.value)}
-        />
-        <Button
-          variant="ai"
-          className="mt-2.5 w-full"
-          icon={<Sparkles className="size-4" />}
-          loading={regen.isPending}
-          disabled={!!busy || (!feedback.trim() && !chips.length) || !shot.keyframe_url}
-          onClick={() =>
-            regen.mutate(undefined, {
-              onSuccess: () => {
-                setChips([]);
-                setFeedback("");
-              },
-            })
-          }
-        >
-          {busy ? "正在重拍…" : "仅重拍此镜头"}
-        </Button>
-        <p className="mt-1.5 text-[11px] text-muted">只会重新生成这一个镜头，其他镜头和旧版本都会保留。</p>
-      </div>
+                {busy ? "正在重拍…" : "仅重拍此镜头"}
+              </Button>
+            </div>
+            <ProjectVideoMenu data={data} />
+            <p className="mt-1.5 text-[11.5px] text-muted">只会重新生成这一个镜头，其他镜头和历史版本都会完整保留。</p>
+          </div>
 
-      <div>
-        <h4 className="mb-2 text-[13px] font-semibold text-brew">版本记录</h4>
-        <div className="space-y-2">
-          {[...shot.video_versions].reverse().map((v) => {
-            const isActive = v.id === shot.active_video_task_id;
-            return (
-              <div key={v.id} className={clsx("rounded-xl border px-3 py-2.5", isActive ? "border-ai/40 bg-ai-soft/40" : "border-line")}>
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold text-brew">v{v.version_no}</span>
-                  {isActive && <Badge tone="ai">正在使用</Badge>}
-                  {v.status !== "succeeded" && (
-                    <Badge tone={v.status === "failed" ? "bad" : "ai"}>
-                      {v.status === "failed" ? "失败" : (
-                        <>
-                          <Spinner className="size-3" /> 生成中
-                        </>
-                      )}
-                    </Badge>
-                  )}
-                  {v.is_mock && <Badge tone="mock">MOCK</Badge>}
-                  <span className="ml-auto text-[11px] text-muted">{v.elapsed_sec != null ? fmtSec(v.elapsed_sec) : ""}</span>
-                </div>
-                {v.change_summary && <p className="mt-1.5 text-[12px] leading-relaxed text-brew-soft">导演改动：{v.change_summary}</p>}
-                {v.feedback && <p className="mt-0.5 text-[11px] text-muted">你的要求：{v.feedback}</p>}
-                {v.status === "failed" && <p className="mt-1 text-[11px] text-bad">{v.error}</p>}
-                {!isActive && v.status === "succeeded" && (
-                  <div className="mt-2 flex gap-2">
-                    <Button size="sm" variant="outline" icon={<GitCompare className="size-3.5" />} onClick={() => setCompare(v)} disabled={!active}>
-                      与当前对比
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => select(v)}>
-                      使用此版本
-                    </Button>
-                  </div>
-                )}
+          <div>
+            <button
+              type="button"
+              className="flex items-center gap-1 text-[12px] text-muted hover:text-coffee"
+              onClick={() => setShowPrompt((v) => !v)}
+            >
+              <ChevronDown className={clsx("size-3.5 transition", showPrompt && "rotate-180")} /> 查看当前视频提示词
+            </button>
+            {showPrompt && (
+              <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap rounded-lg bg-canvas p-2.5 text-[11px] leading-relaxed text-secondary">
+                {active?.prompt_used || shot.video_prompt}
+              </pre>
+            )}
+          </div>
+        </div>
+
+        {/* Right: version history & compare */}
+        <div className="space-y-4">
+          {compare && active && (
+            <div className="rounded-xl border border-border-warm bg-canvas/30 p-3">
+              <div className="mb-2 flex items-center justify-between text-[12px] text-muted">
+                <span className="flex items-center gap-1 font-medium text-coffee">
+                  <GitCompare className="size-3.5 text-coffee" /> 版本对比
+                </span>
+                <button type="button" className="hover:text-coffee" onClick={() => setCompare(null)}>
+                  收起
+                </button>
               </div>
-            );
-          })}
-          {!shot.video_versions.length && <p className="text-[12px] text-muted">这个镜头还没有生成视频。</p>}
-        </div>
-      </div>
+              <CompareView a={active} b={compare} />
+              <Button size="sm" className="mt-3 w-full" onClick={() => select(compare)}>
+                改用 v{compare.version_no}
+              </Button>
+            </div>
+          )}
 
-      <div>
-        <button className="flex items-center gap-1 text-[12px] text-muted hover:text-brew" onClick={() => setShowPrompt((v) => !v)}>
-          <ChevronDown className={clsx("size-3.5 transition", showPrompt && "rotate-180")} /> 查看专业提示词
-        </button>
-        {showPrompt && (
-          <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap rounded-lg bg-cream p-2.5 text-[11px] leading-relaxed text-brew-soft">
-            {active?.prompt_used || shot.video_prompt}
-          </pre>
-        )}
+          <div>
+            <h4 className="mb-2 text-[13px] font-semibold text-coffee">版本记录（{shot.video_versions.length}）</h4>
+            <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1 scrollbar-thin">
+              {[...shot.video_versions].reverse().map((v) => {
+                const isActive = v.id === shot.active_video_task_id;
+                return (
+                  <div
+                    key={v.id}
+                    className={clsx("rounded-xl border px-3 py-2.5", isActive ? "border-coffee/40 bg-accent-soft/40" : "border-border-warm bg-surface")}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-coffee">v{v.version_no}</span>
+                      {isActive && <Badge tone="ai">正在使用</Badge>}
+                      {v.status !== "succeeded" && (
+                        <Badge tone={v.status === "failed" ? "bad" : "ai"}>
+                          {v.status === "failed" ? (
+                            "失败"
+                          ) : (
+                            <>
+                              <Spinner className="size-3" /> 生成中
+                            </>
+                          )}
+                        </Badge>
+                      )}
+                      {v.is_mock && <Badge tone="mock">MOCK</Badge>}
+                      <span className="ml-auto text-[11px] text-muted">{v.elapsed_sec != null ? fmtSec(v.elapsed_sec) : ""}</span>
+                    </div>
+                    {v.change_summary && <p className="mt-1.5 text-[12px] leading-relaxed text-secondary">导演改动：{v.change_summary}</p>}
+                    {v.feedback && <p className="mt-0.5 text-[11px] text-muted">你的要求：{v.feedback}</p>}
+                    {v.status === "failed" && <p className="mt-1 text-[11px] text-danger">{v.error}</p>}
+                    {!isActive && v.status === "succeeded" && (
+                      <div className="mt-2 flex gap-2">
+                        <Button size="sm" variant="outline" icon={<GitCompare className="size-3.5" />} onClick={() => setCompare(v)} disabled={!active}>
+                          对比
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => select(v)}>
+                          使用此版本
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {!shot.video_versions.length && <p className="rounded-xl bg-canvas p-3 text-[12px] text-muted">这个镜头还没有生成视频。</p>}
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -375,7 +457,7 @@ function CompareView({ a, b }: { a: Task; b: Task }) {
           const task = t as Task;
           return (
             <div key={task.id}>
-              <div className="aspect-[9/16] overflow-hidden rounded-lg bg-oat">
+              <div className="aspect-[9/16] overflow-hidden rounded-lg bg-subtle">
                 <video ref={r as React.RefObject<HTMLVideoElement>} src={task.url ?? undefined} className="size-full object-cover" muted playsInline loop />
               </div>
               <div className="mt-1 text-center text-[11px] text-muted">
@@ -393,81 +475,185 @@ function CompareView({ a, b }: { a: Task; b: Task }) {
 }
 
 // ======================================================================= copy & overlays
-function TextPanel({ data }: { data: ProjectState }) {
+function TextPanel({
+  data,
+  selectedIndex,
+  onSelectShot,
+}: {
+  data: ProjectState;
+  selectedIndex: number;
+  onSelectShot: (i: number) => void;
+}) {
+  const id = data.project.id;
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2 rounded-xl bg-green-50 px-3.5 py-2.5 text-[12px] text-success">
+        <CheckCircle2 className="size-4 shrink-0" />
+        口播与字幕已合一：修改后无需重拍视频，左侧预览几秒内同步更新画面字幕并自动重新配音。
+      </div>
+      <div className="grid gap-3.5 md:grid-cols-2">
+        {data.shots.map((s, i) => (
+          <ShotTextEditor
+            key={s.id}
+            shot={s}
+            projectId={id}
+            active={i === selectedIndex}
+            onFocus={() => onSelectShot(i)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ShotTextEditor({
+  shot,
+  projectId,
+  active,
+  onFocus,
+}: {
+  shot: Shot;
+  projectId: string;
+  active: boolean;
+  onFocus: () => void;
+}) {
+  const { draft, update, error } = useShotDraft(shot, projectId);
+  const lim = charLimit(draft.duration_sec);
+  return (
+    <div
+      onClick={onFocus}
+      className={clsx(
+        "rounded-xl border p-3.5 transition",
+        active ? "border-coffee/50 bg-accent-soft/20 ring-1 ring-coffee/15" : "border-border-warm bg-surface hover:border-strong",
+      )}
+    >
+      <div className="mb-2.5 flex items-center gap-2 text-[12px]">
+        <Badge tone={active ? "ai" : "brew"}>镜头 {shot.order_index + 1}</Badge>
+        <span className="truncate font-semibold text-coffee">{shot.title}</span>
+        <span className="ml-auto shrink-0 text-muted">
+          {draft.duration_sec}s · ≤{lim} 字
+        </span>
+      </div>
+      <div className="space-y-2">
+        <TextRow
+          label="口播字幕"
+          value={draft.narration_text}
+          limit={lim}
+          onChange={(v) => update({ narration_text: v, subtitle_text: v })}
+        />
+        {shot.shot_type !== "outro" ? (
+          <TextRow label="画面贴片" value={draft.overlay_badge_text} limit={10} onChange={(v) => update({ overlay_badge_text: v })} placeholder="可选，如 ¥22" />
+        ) : (
+          <p className="rounded-lg bg-canvas px-2.5 py-1.5 text-[11px] text-muted">
+            片尾价格卡自动读取「商品事实锁」中的商品名、价格与优惠。
+          </p>
+        )}
+      </div>
+      {error && <p className="mt-1.5 text-[12px] text-danger">{error}</p>}
+    </div>
+  );
+}
+
+// ======================================================================= voice & bgm (clean dedicated tab)
+function AudioPanel({ data }: { data: ProjectState }) {
   const id = data.project.id;
   const bgm = useQuery({ queryKey: ["bgm"], queryFn: api.bgm });
-  const patch = useProjectAction(id, (bgm_id: string) => api.patchProject(id, { bgm_id }));
+  const patch = useProjectAction(id, (bgm_id: string) => api.patchProject(id, { bgm_id }), { success: "已切换背景音乐，预览将自动更新" });
+  const voiceAction = useProjectAction(id, () => api.prepareVoice(id), { success: "已重新合成配音并刷新预览" });
   const [playing, setPlaying] = useState<string | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
+
   const toggle = (url: string, bid: string) => {
     audio.current?.pause();
     if (playing === bid) return setPlaying(null);
-    audio.current = new Audio(url);
-    audio.current.volume = 0.6;
-    audio.current.play().catch(() => undefined);
+    const a = new Audio(url);
+    a.volume = 0.55;
+    a.onended = () => setPlaying(null);
+    audio.current = a;
+    a.play().catch(() => undefined);
     setPlaying(bid);
   };
   useEffect(() => () => audio.current?.pause(), []);
 
   return (
     <div className="space-y-5">
-      <div className="flex items-start gap-2 rounded-xl bg-green-50 px-3 py-2.5 text-[12px] text-ok">
-        <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
-        修改字幕和贴片不需要重拍视频，左侧预览几秒内刷新；口播修改后会自动重新配音。
-      </div>
-      {data.shots.map((s) => (
-        <ShotTextEditor key={s.id} shot={s} projectId={id} />
-      ))}
-      <div>
-        <h4 className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-brew">
-          <Music className="size-3.5" /> 背景音乐
-        </h4>
-        <div className="space-y-2">
-          {(bgm.data ?? []).map((b) => (
-            <div
-              key={b.id}
-              className={clsx(
-                "flex items-center gap-2 rounded-xl border px-3 py-2",
-                data.project.bgm_id === b.id ? "border-brew bg-oat/40" : "border-line",
-              )}
-            >
-              <button className="flex flex-1 items-center gap-2 text-left text-[13px] text-brew" onClick={() => patch.mutate(b.id)}>
-                {data.project.bgm_id === b.id ? <CheckCircle2 className="size-4 text-ok" /> : <Circle className="size-4 text-muted" />}
-                {b.title}
-                <span className="text-[11px] text-muted">{b.license}</span>
-              </button>
-              <Button size="sm" variant="ghost" onClick={() => toggle(b.url, b.id)}>
-                {playing === b.id ? "停止" : "试听"}
-              </Button>
-            </div>
-          ))}
+      {/* Voice settings with GlideSelect */}
+      <div className="rounded-xl border border-border-warm bg-canvas/45 p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Mic className="size-4 text-coffee" />
+            <h4 className="text-[13.5px] font-semibold text-coffee">AI 口播配音</h4>
+            <span className="text-[11.5px] text-muted">切换音色、语气或语速后，左侧预览会自动重新合成</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <ProjectVoiceMenu data={data} />
+            <Button size="sm" variant="outline" loading={voiceAction.isPending} onClick={() => voiceAction.mutate(undefined)}>重新配音</Button>
+          </div>
         </div>
       </div>
-    </div>
-  );
-}
 
-function ShotTextEditor({ shot, projectId }: { shot: Shot; projectId: string }) {
-  const { draft, update, error } = useShotDraft(shot, projectId);
-  const lim = charLimit(draft.duration_sec);
-  return (
-    <div className="rounded-xl border border-line p-3">
-      <div className="mb-2 flex items-center gap-2 text-[12px]">
-        <Badge tone="brew">镜头 {shot.order_index + 1}</Badge>
-        <span className="text-brew">{shot.title}</span>
-        <span className="ml-auto text-muted">
-          {draft.duration_sec}s · 上限 {lim} 字
-        </span>
+      {/* BGM grid: clean 2-column cards, no vertical text squishing */}
+      <div>
+        <div className="mb-3 flex items-center justify-between">
+          <h4 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-coffee">
+            <Music className="size-4 text-coffee" /> 背景音乐
+          </h4>
+          <span className="text-[11.5px] text-muted">人声出现时自动闪避压低音乐音量</span>
+        </div>
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          {(bgm.data ?? []).map((b) => {
+            const active = data.project.bgm_id === b.id;
+            const isPlaying = playing === b.id;
+            return (
+              <div
+                key={b.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => !active && patch.mutate(b.id)}
+                onKeyDown={(e) => {
+                  if ((e.key === "Enter" || e.key === " ") && !active) {
+                    e.preventDefault();
+                    patch.mutate(b.id);
+                  }
+                }}
+                title={b.license}
+                className={clsx(
+                  "flex items-center gap-3 rounded-xl border px-3.5 py-3 transition cursor-pointer",
+                  active
+                    ? "border-coffee bg-accent-soft/35 ring-1 ring-coffee/20"
+                    : "border-border-warm bg-surface hover:border-strong hover:bg-canvas/40",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggle(b.url, b.id);
+                  }}
+                  className={clsx(
+                    "flex size-9 shrink-0 items-center justify-center rounded-full transition",
+                    isPlaying ? "bg-coffee text-surface shadow-sm" : "bg-subtle text-coffee hover:bg-strong",
+                  )}
+                  title={isPlaying ? "停止试听" : "试听音乐"}
+                >
+                  {isPlaying ? <Pause className="size-4" /> : <Play className="ml-0.5 size-4" />}
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-[13.5px] font-semibold text-coffee">{b.title}</span>
+                    {active && <CheckCircle2 className="size-4 shrink-0 text-coffee" />}
+                  </div>
+                  <div className="mt-0.5 truncate text-[12px] text-muted">{b.mood || b.author}</div>
+                </div>
+                <span className="shrink-0 rounded-md bg-canvas px-2 py-0.5 text-[10.5px] text-muted">CC BY 4.0</span>
+              </div>
+            );
+          })}
+        </div>
+        <p className="mt-3 text-[11px] leading-relaxed text-muted">
+          配乐来源：Kevin MacLeod (incompetech.com) · Creative Commons: By Attribution 4.0，可商用署名。悬停曲目可查看完整署名信息。
+        </p>
       </div>
-      <div className="space-y-2">
-        <TextRow label="字幕" value={draft.subtitle_text} limit={lim} onChange={(v) => update({ subtitle_text: v })} />
-        <TextRow label="口播" value={draft.narration_text} limit={lim} onChange={(v) => update({ narration_text: v })} />
-        {shot.shot_type !== "outro" && (
-          <TextRow label="贴片" value={draft.overlay_badge_text} limit={10} onChange={(v) => update({ overlay_badge_text: v })} placeholder="可选" />
-        )}
-        {shot.shot_type === "outro" && <p className="text-[11px] text-muted">片尾价格卡自动读取「商品事实锁」中的商品名、价格与优惠。</p>}
-      </div>
-      {error && <p className="mt-1.5 text-[12px] text-bad">{error}</p>}
     </div>
   );
 }
@@ -489,87 +675,187 @@ function ExportPanel({ data }: { data: ProjectState }) {
   const isMock = data.providers.video.is_mock;
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h4 className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-brew">
-          <ShieldCheck className="size-4 text-caramel" /> 导演成片审核清单
-        </h4>
-        <div className="space-y-1.5">
-          {(cl.data?.items ?? []).map((it) =>
-            it.manual ? (
-              <label key={it.key} className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-cream px-3 py-2.5 text-[13px]">
-                <input type="checkbox" className="mt-0.5 size-4 accent-[#16A34A]" checked={appearance} onChange={(e) => setAppearance(e.target.checked)} />
-                <span>
-                  <span className="text-brew">{it.label}</span>
-                  <span className="block text-[11px] text-muted">{it.detail}</span>
-                </span>
-              </label>
-            ) : (
-              <div key={it.key} className="flex items-start gap-2.5 rounded-xl px-3 py-2 text-[13px]">
-                {it.ok ? (
-                  <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ok" />
-                ) : (
-                  <AlertTriangle className={clsx("mt-0.5 size-4 shrink-0", it.blocking ? "text-bad" : "text-warn")} />
-                )}
-                <span>
-                  <span className="text-brew">{it.label}</span>
-                  <Badge className="ml-1.5" tone="neutral">
-                    系统判定
-                  </Badge>
-                  {it.detail && <span className={clsx("block text-[11px]", it.ok ? "text-muted" : "text-bad")}>{it.detail}</span>}
-                </span>
-              </div>
-            ),
-          )}
-          {cl.isLoading && <Spinner />}
+    <div className="grid gap-5 xl:grid-cols-2">
+      {/* Left: Checklist + Export action */}
+      <div className="space-y-4">
+        <div className="rounded-xl border border-border-warm p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <h4 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-coffee">
+              <ShieldCheck className="size-4 text-coffee" /> 导演成片审核清单
+            </h4>
+            <Button variant="ghost" size="sm" icon={<RefreshCw className="size-3.5" />} onClick={() => cl.refetch()}>
+              重新检查
+            </Button>
+          </div>
+          <div className="space-y-1.5">
+            {(cl.data?.items ?? []).map((it) =>
+              it.manual ? (
+                <label key={it.key} className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-canvas px-3 py-2.5 text-[13px]">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 size-4 accent-[#16A34A]"
+                    checked={appearance}
+                    onChange={(e) => setAppearance(e.target.checked)}
+                  />
+                  <span>
+                    <span className="font-medium text-coffee">{it.label}</span>
+                    <span className="block text-[11px] text-muted">{it.detail}</span>
+                  </span>
+                </label>
+              ) : (
+                <div key={it.key} className="flex items-start gap-2.5 rounded-xl px-2.5 py-1.5 text-[13px]">
+                  {it.ok ? (
+                    <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" />
+                  ) : (
+                    <AlertTriangle className={clsx("mt-0.5 size-4 shrink-0", it.blocking ? "text-danger" : "text-warning")} />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="text-coffee">{it.label}</span>
+                    <Badge className="ml-1.5" tone="neutral">
+                      系统判定
+                    </Badge>
+                    {it.detail && <span className={clsx("block text-[11px]", it.ok ? "text-muted" : "text-danger")}>{it.detail}</span>}
+                  </span>
+                </div>
+              ),
+            )}
+            {cl.isLoading && <Spinner />}
+          </div>
         </div>
+
+        {isMock && (
+          <div className="rounded-xl bg-accent-soft px-3.5 py-2.5 text-[12px] text-coffee">当前视频为 MOCK 演示，导出文件名带 _MOCK，仅用于联调。</div>
+        )}
+
+        <div>
+          <Button
+            size="lg"
+            className="w-full"
+            icon={<Download className="size-4" />}
+            loading={exp.isPending || exporting}
+            disabled={!canExport}
+            onClick={() => exp.mutate(undefined)}
+          >
+            {exporting ? "正在合成 1080×1920 成片…" : "导出 1080×1920 MP4 成片"}
+          </Button>
+          {!appearance && <p className="mt-1.5 text-center text-[11.5px] text-muted">请先勾选上方「商品外观与实物一致」确认框</p>}
+        </div>
+
+        {job && (
+          <div className="rounded-xl border border-border-warm bg-canvas/30 p-3.5">
+            {job.status === "succeeded" && job.url ? (
+              <div className="flex flex-col items-center gap-3 sm:flex-row">
+                <video src={job.url} controls className="aspect-[9/16] w-36 shrink-0 rounded-lg bg-ink" />
+                <div className="min-w-0 flex-1 space-y-2 text-[12.5px]">
+                  <div className="font-semibold text-coffee">成片已导出就绪</div>
+                  <div className="text-muted">1080×1920 · {job.duration_sec?.toFixed(1)}s · H.264 / AAC</div>
+                  {job.warnings.length > 0 && <p className="text-[12px] text-warning">{job.warnings.join("；")}</p>}
+                  <a
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-coffee px-4 text-[13px] font-medium text-surface shadow-sm hover:bg-[#5A3726]"
+                    href={api.downloadUrl(job.id)}
+                  >
+                    <Download className="size-3.5" /> 下载 MP4 成片
+                  </a>
+                </div>
+              </div>
+            ) : job.status === "failed" ? (
+              <p className="text-[12px] text-danger">导出失败：{job.error}</p>
+            ) : (
+              <p className="flex items-center gap-2 text-[12px] text-muted">
+                <Spinner /> 正在烧录贴片、混音并编码…
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
-      {isMock && (
-        <div className="rounded-xl bg-ai-soft px-3 py-2.5 text-[12px] text-ai">当前视频为 MOCK 演示，导出文件名带 _MOCK，仅用于联调。</div>
-      )}
+      {/* Right: dual-platform publish pack + generation record */}
+      <div className="space-y-4">
+        <PublishPackPanel data={data} />
+        <GenerationSummary data={data} />
+      </div>
+    </div>
+  );
+}
 
-      <Button
-        size="lg"
-        className="w-full"
-        icon={<Download className="size-4" />}
-        loading={exp.isPending || exporting}
-        disabled={!canExport}
-        onClick={() => exp.mutate(undefined)}
-      >
-        {exporting ? "正在合成 1080×1920 成片…" : "导出 MP4 成片"}
-      </Button>
-      {!appearance && <p className="-mt-3 text-center text-[11px] text-muted">请先人工确认商品外观</p>}
-
-      {job && (
-        <div className="rounded-xl border border-line p-3">
-          {job.status === "succeeded" && job.url ? (
-            <>
-              <video src={job.url} controls className="mx-auto aspect-[9/16] w-48 rounded-lg bg-ink" />
-              <div className="mt-3 flex items-center justify-between text-[12px] text-muted">
-                <span>
-                  1080×1920 · {job.duration_sec?.toFixed(1)}s · H.264/AAC
-                </span>
-                <a className="font-medium text-ai hover:underline" href={api.downloadUrl(job.id)}>
-                  下载成片
-                </a>
-              </div>
-              {job.warnings.length > 0 && <p className="mt-2 text-[12px] text-warn">{job.warnings.join("；")}</p>}
-            </>
-          ) : job.status === "failed" ? (
-            <p className="text-[12px] text-bad">导出失败：{job.error}</p>
-          ) : (
-            <p className="flex items-center gap-2 text-[12px] text-muted">
-              <Spinner /> 正在烧录贴片、混音并编码…
-            </p>
-          )}
+function PublishPackPanel({ data }: { data: ProjectState }) {
+  const id = data.project.id;
+  const gen = useProjectAction(id, () => api.publishPack(id));
+  const [platform, setPlatform] = useState<"douyin" | "xiaohongshu">("douyin");
+  const savedPack = data.project.publish_pack;
+  const dual = savedPack && "douyin" in savedPack && "xiaohongshu" in savedPack ? savedPack : null;
+  const legacy = Boolean(savedPack) && !dual;
+  const pack = dual?.[platform];
+  const ratio = platform === "douyin" ? "9:16" : "3:4";
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("已复制", "info");
+    } catch {
+      toast("复制失败，请手动选择文本");
+    }
+  };
+  return (
+    <div className="rounded-xl border border-border-warm p-4">
+      <div className="flex items-center gap-2">
+        <span className="text-[13.5px] font-semibold text-coffee">双平台发布包</span>
+        <span className="text-[11px] text-muted">标题 · 正文 · 话题 · 封面</span>
+        <Button size="sm" variant={dual ? "ghost" : "ai"} className="ml-auto" loading={gen.isPending} onClick={() => gen.mutate(undefined)}>
+          {dual ? "重新生成" : legacy ? "生成双平台版本" : "一键生成"}
+        </Button>
+      </div>
+      {dual && (
+        <div className="mt-3 flex gap-4 border-b border-border-warm" aria-label="发布平台">
+          {(["douyin", "xiaohongshu"] as const).map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={key === platform}
+              className={clsx("-mb-px border-b-[3px] px-1.5 pb-1.5 text-[13px] font-semibold", key === platform ? "border-coffee text-ink" : "border-transparent text-muted")}
+              onClick={() => setPlatform(key)}
+            >
+              {key === "douyin" ? "抖音" : "小红书"}
+            </button>
+          ))}
         </div>
       )}
-
-      <CostPanel data={data} />
-      <Button variant="ghost" size="sm" className="w-full" icon={<RefreshCw className="size-3.5" />} onClick={() => cl.refetch()}>
-        重新检查
-      </Button>
+      {legacy && <p className="mt-3 text-[12px] text-muted">这是旧版单平台文案，点「生成双平台版本」同时生成抖音和小红书两套。</p>}
+      {pack && (
+        <div className="mt-3 space-y-3 text-[13px]">
+          <div className="space-y-1.5">
+            {pack.titles.map((t) => (
+              <div key={t} className="flex items-center gap-2 rounded-lg bg-canvas px-2.5 py-1.5">
+                <span className="flex-1 text-coffee">{t}</span>
+                <button type="button" className="text-[12px] text-coffee hover:underline" onClick={() => copy(t)}>
+                  复制
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="rounded-lg bg-canvas px-2.5 py-2">
+            <p className="whitespace-pre-wrap leading-relaxed text-secondary">{pack.body}</p>
+            <p className="mt-1.5 text-coffee">{pack.hashtags.map((h) => "#" + h).join(" ")}</p>
+            <button
+              type="button"
+              className="mt-1.5 text-[12px] text-coffee hover:underline"
+              onClick={() => copy(`${pack.body}\n\n${pack.hashtags.map((h) => "#" + h).join(" ")}`)}
+            >
+              复制正文 + 话题
+            </button>
+          </div>
+          {pack.cover_url && (
+            <div className="flex items-end gap-3">
+              <img src={pack.cover_url} className={clsx("w-28 rounded-lg object-cover shadow", platform === "douyin" ? "aspect-[9/16] w-20" : "aspect-[3/4]")} alt={`${ratio} 封面`} />
+              <a className="text-[12px] font-medium text-coffee hover:underline" href={pack.cover_url} download>
+                下载 {ratio} 封面
+              </a>
+            </div>
+          )}
+          <p className="text-[11px] text-muted">
+            {pack.issues.length ? `已自动去掉 ${pack.issues.length} 处不合规表述：${pack.issues.join("；")}` : "已通过商品事实锁与广告法极限词检查"}
+          </p>
+        </div>
+      )}
     </div>
   );
 }

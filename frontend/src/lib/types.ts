@@ -59,7 +59,23 @@ export interface Task {
   is_mock: boolean | null;
   input_keyframe_asset_id: string | null;
   elapsed_sec: number | null;
+  candidates?: { asset_id: string; url: string | null }[];
+  critic?: Critic | null;
+  qc?: VideoQC | null;
+  qc_status?: "running" | "done" | "skipped" | null;
   created_at: string | null;
+}
+
+export interface VideoQC {
+  passed: boolean;
+  total: number;
+  scores: { product: number; artifacts: number; action: number };
+  motion: number;
+  static: boolean;
+  summary: string;
+  issues: string[];
+  fix: string;
+  has_ref: boolean;
 }
 
 export interface Shot {
@@ -81,6 +97,15 @@ export interface Shot {
   video_prompt: string;
   char_limit: number;
   ref_url: string | null;
+  ref_mode: "product" | "none";
+  tts_url: string | null;
+  tts_duration: number | null;
+  primary_action: string;
+  end_state: string;
+  transition_in: string;
+  keywords: string[];
+  recipe: string;
+  recipe_name: string;
   keyframe_url: string | null;
   keyframe_is_mock: boolean | null;
   keyframe_approved: boolean;
@@ -134,6 +159,67 @@ export interface ModelProfile {
   has_api_key: boolean;
   api_key_masked: string;
   key_source: "custom" | "env" | "missing";
+  display_name?: string;
+  video_options?: { resolution: string; seconds: [number, number]; description: string }[];
+}
+
+export interface ProductionEstimate {
+  min_seconds: number;
+  max_seconds: number;
+  shot_min_seconds: number;
+  shot_max_seconds: number;
+  model: string;
+  duration: number;
+}
+
+export interface ProductionStatus extends ProductionEstimate {
+  status: "running" | "done" | "draft";
+  step: number;
+  progress: number;
+  remaining_seconds: number;
+}
+
+export interface ProjectSettings {
+  campaign_goal: string;
+  target_shot_count: number;
+  video_profile_id: string | null;
+  video_resolution: string | null;
+  video_last_frame?: boolean | null;
+  voice_key: string | null;
+  voice_style?: string | null;
+  speech_rate?: number | null;
+  template_id: string | null;
+  bgm_id?: string;
+}
+
+export interface FilmTemplate {
+  id: string;
+  title: string;
+  category: string;
+  goal: string;
+  description: string;
+  shot_count: number;
+  duration: number;
+  shots: { id: string; name: string }[];
+  style_bible: StyleBible;
+  bgm_id: string;
+  subtitle_style: string;
+  subtitle_name: string;
+  voice_key: string | null;
+  cover_url: string | null;
+  mine: boolean;
+}
+
+export interface ShopProfile {
+  name: string;
+  branch: string;
+  address: string;
+  hours: string;
+  tagline: string;
+  brand_color: string;
+  auto_end_card: boolean;
+  logo_url: string | null;
+  qr_url: string | null;
 }
 
 export interface ModelRegistryState {
@@ -156,7 +242,7 @@ export interface Autopilot {
 }
 
 export interface ProjectState {
-  project: {
+  project: ProjectSettings & {
     id: string;
     title: string;
     stage: string;
@@ -165,15 +251,23 @@ export interface ProjectState {
     bgm_id: string;
     is_demo: boolean;
     selected_concept_id: string | null;
+    target_shot_count: number;
     autopilot: Autopilot | null;
+    journal: JournalEntry[];
+    publish_pack: PublishPack | DualPublishPack | null;
+    publish_stale: boolean;
+    subtitle_style: string;
     updated_at: string | null;
+    production: ProductionStatus;
   };
   brief: Brief;
   images: { id: string; url: string }[];
   concepts: Concept[];
   style_bible: StyleBible | null;
+  edit_chips: string[];
   shots: Shot[];
   total_duration: number;
+  end_card_seconds: number;
   preview: Job | null;
   preview_stale: boolean;
   export: Job | null;
@@ -187,13 +281,15 @@ export interface ProjectState {
   providers: Record<"llm" | "vlm" | "image" | "video" | "tts", ProviderInfo>;
 }
 
-export interface ProjectSummary {
+export interface ProjectSummary extends ProductionStatus {
   id: string;
   title: string;
   stage: string;
   is_demo: boolean;
   updated_at: string | null;
   thumb: string | null;
+  category: string;
+  campaign_goal: string;
 }
 
 export interface ChecklistItem {
@@ -208,7 +304,66 @@ export interface ChecklistItem {
 export interface Bgm {
   id: string;
   title: string;
+  mood?: string;
   author: string;
   license: string;
   url: string;
+}
+
+export interface VoiceOption {
+  key: string;
+  profile_id: string;
+  voice: string;
+  name: string;
+  gender: "female" | "male";
+  desc: string;
+  tags?: string[];
+  available: boolean;
+  supports_style: boolean;
+}
+
+export interface VoiceState {
+  voices: VoiceOption[];
+  current: { key: string | null; profile_id: string; label: string; style: string; speech_rate: number };
+  style_presets: { label: string; text: string }[];
+}
+
+export interface CriticScore {
+  index: number;
+  product_fidelity: number;
+  text_artifacts: number;
+  intent_match: number;
+  issues: string[];
+  total: number;
+}
+
+export interface Critic {
+  best: number;
+  scores: CriticScore[];
+  summary: string;
+  fix: string;
+  passed: boolean;
+  has_ref: boolean;
+}
+
+export interface JournalEntry {
+  t: string | null;
+  step: number;
+  kind: string;
+  text: string;
+  image: string | null;
+}
+
+export interface PublishPack {
+  titles: string[];
+  body: string;
+  hashtags: string[];
+  issues: string[];
+  cover_url: string | null;
+}
+
+export interface DualPublishPack {
+  douyin: PublishPack;
+  xiaohongshu: PublishPack;
+  signature: string;
 }

@@ -1,3 +1,6 @@
+import { GOALS } from "../lib/production";
+import { DirectorProgress } from "../components/DirectorProgress";
+import { ProfileMenu, ShotCountMenu } from "../components/ProductionControls";
 import clsx from "clsx";
 import { ArrowRight, ImagePlus, Lock, ShieldCheck, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -59,7 +62,7 @@ export default function Step1Input({ data, onNext }: { data: ProjectState; onNex
 
   const upload = useProjectAction(id, (files: File[]) => api.upload(id, files));
   const delImg = useProjectAction(id, (aid: string) => api.deleteImage(id, aid));
-  const patch = useProjectAction(id, (body: Record<string, string>) => api.patchProject(id, body));
+  const patch = useProjectAction(id, (body: Record<string, string | number>) => api.patchProject(id, body));
   const analyze = useProjectAction(id, () => api.analyze(id, prompt));
   const lock = useProjectAction(id, () =>
     api.putBrief(id, {
@@ -79,17 +82,17 @@ export default function Step1Input({ data, onNext }: { data: ProjectState; onNex
     <div className="grid gap-6 lg:grid-cols-[1fr_1.1fr]">
       {/* ---------------- left: input */}
       <Card className="p-6">
-        <h2 className="text-lg font-semibold text-brew">告诉导演你要宣传什么</h2>
+        <h2 className="text-lg font-semibold text-coffee">告诉导演你要宣传什么</h2>
         <p className="mt-1 text-[13px] text-muted">传几张商品照片，再用一句大白话说出你的想法就够了。</p>
 
         <div className="mt-6">
           <Label hint={<span className="text-[12px] text-muted">{data.images.length}/3 张</span>}>商品照片</Label>
           <div className="grid grid-cols-3 gap-3">
             {data.images.map((img) => (
-              <div key={img.id} className="group relative aspect-[3/4] overflow-hidden rounded-xl bg-oat">
+              <div key={img.id} className="group relative aspect-[3/4] overflow-hidden rounded-xl bg-subtle">
                 <img src={img.url} className="size-full object-cover" alt="" />
                 <button
-                  className="absolute right-1.5 top-1.5 rounded-full bg-black/50 p-1 text-white opacity-0 transition group-hover:opacity-100"
+                  className="absolute right-1.5 top-1.5 rounded-full bg-black/50 p-1 text-surface opacity-0 transition group-hover:opacity-100"
                   onClick={() => delImg.mutate(img.id)}
                 >
                   <X className="size-3.5" />
@@ -99,7 +102,7 @@ export default function Step1Input({ data, onNext }: { data: ProjectState; onNex
             {data.images.length < 3 && (
               <button
                 onClick={() => fileRef.current?.click()}
-                className="flex aspect-[3/4] flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-oat-deep text-muted transition hover:border-caramel hover:text-caramel"
+                className="flex aspect-[3/4] flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-strong text-muted transition hover:border-coffee hover:text-coffee"
               >
                 <ImagePlus className="size-6" />
                 <span className="text-[12px]">{upload.isPending ? "上传中…" : "上传照片"}</span>
@@ -125,56 +128,34 @@ export default function Step1Input({ data, onNext }: { data: ProjectState; onNex
           <textarea
             className={clsx(inputCls, "min-h-24 resize-none leading-relaxed")}
             value={prompt}
-            placeholder="例：刚上新桂花燕麦拿铁，22 元，新品第二杯半价，想在小红书吸引大学生来打卡"
+            placeholder="例：刚上新桂花燕麦拿铁，22 元，新品第二杯半价，想吸引大学生来打卡"
             onChange={(e) => setPrompt(e.target.value)}
           />
           <p className="mt-1.5 text-[12px] text-muted">价格和优惠只会从这句话里提取，AI 不会根据图片猜价格。</p>
         </div>
 
-        <div className="mt-5 grid grid-cols-2 gap-4">
-          <div>
-            <Label>发布平台</Label>
-            <Seg
-              value={data.project.platform}
-              options={[
-                ["xiaohongshu", "小红书"],
-                ["douyin", "抖音"],
-              ]}
-              onChange={(v) => patch.mutate({ platform: v })}
-            />
-          </div>
-          <div>
-            <Label>宣传目标</Label>
-            <Seg
-              value={data.project.campaign_goal}
-              options={[
-                ["new_launch", "新品上线"],
-                ["promotion", "限时促销"],
-              ]}
-              onChange={(v) => patch.mutate({ campaign_goal: v })}
-            />
-          </div>
+        <div className="mt-5">
+          <Label>宣传目标</Label>
+          <Seg value={data.project.campaign_goal} options={GOALS.map(([key, label]) => [key, label])} onChange={(v) => patch.mutate({ campaign_goal: v })} />
         </div>
 
-        <Button
-          variant="ai"
-          size="lg"
-          className="mt-6 w-full"
-          icon={<Sparkles className="size-4" />}
-          loading={analyze.isPending}
-          disabled={!prompt.trim()}
-          onClick={() => analyze.mutate(undefined)}
-        >
-          {analyzed ? "重新识别并填表" : "AI 识别并自动填表"}
-        </Button>
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <ShotCountMenu count={data.project.target_shot_count} duration={data.project.production.duration} choose={(target_shot_count) => patch.mutate({ target_shot_count })} />
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <ProfileMenu slot="llm" />
+            <Button variant="ai" icon={<Sparkles className="size-4" />} loading={analyze.isPending} disabled={!prompt.trim()} onClick={() => analyze.mutate(undefined)}>
+              {analyzed ? "重新识别并填表" : "AI 识别并自动填表"}
+            </Button>
+          </div>
+        </div>
       </Card>
 
       {/* ---------------- right: product lock */}
-      <Card className={clsx("p-6 transition", analyzed ? "bg-white" : "bg-white/60")}>
+      <Card className={clsx("p-6 transition", analyzed ? "bg-surface" : "bg-surface/60")}>
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-lg font-semibold text-brew">
-              <ShieldCheck className="size-5 text-caramel" /> 商品事实锁 Product Lock
+            <h2 className="flex items-center gap-2 text-lg font-semibold text-coffee">
+              <ShieldCheck className="size-5 text-coffee" /> 商品事实锁 Product Lock
             </h2>
             <p className="mt-1 text-[13px] leading-relaxed text-muted">
               锁定后，AI 写文案只能引用这些信息；价格、商品名、优惠会用高清贴片精准呈现，不交给视频模型画。
@@ -187,12 +168,19 @@ export default function Step1Input({ data, onNext }: { data: ProjectState; onNex
           )}
         </div>
 
-        {!analyzed ? (
-          <div className="mt-8 rounded-xl border border-dashed border-oat-deep p-10 text-center text-sm text-muted">
+        {analyze.isPending ? (
+          <DirectorProgress
+            className="mt-5"
+            title="AI 正在看你的商品照片"
+            estimate={15}
+            stages={["识别杯型、颜色分层与装饰", "从你的一句话里提取价格与优惠（只认原话，不编造）", "整理卖点与配料", "生成可核对的商品事实表"]}
+          />
+        ) : !analyzed ? (
+          <div className="mt-8 rounded-xl border border-dashed border-strong p-10 text-center text-sm text-muted">
             点击左侧「AI 识别并自动填表」，这里会出现识别结果，每一项都会标明来源。
           </div>
         ) : (
-          <div className="mt-5 space-y-4 rounded-2xl bg-oat/50 p-5">
+          <div className="mt-5 space-y-4 rounded-2xl bg-subtle/50 p-5">
             <div className="grid grid-cols-2 gap-4">
               <Field label="商品名称" s={src.name}>
                 <input className={inputCls} value={draft.name} onChange={set("name")} />
@@ -226,7 +214,7 @@ export default function Step1Input({ data, onNext }: { data: ProjectState; onNex
 
         {analyzed && (
           <div className="mt-5 flex items-center justify-end gap-3">
-            {!draft.price_text.trim() && <span className="text-[12px] text-warn">没有价格也能继续，但成片里不会出现价格</span>}
+            {!draft.price_text.trim() && <span className="text-[12px] text-warning">没有价格也能继续，但成片里不会出现价格</span>}
             {b.is_locked && !dirty ? (
               <Button size="lg" icon={<ArrowRight className="size-4" />} onClick={onNext}>
                 下一步：选创意
@@ -254,12 +242,12 @@ function Field({ label, s, children }: { label: string; s?: FieldSource; childre
 
 function Seg({ value, options, onChange }: { value: string; options: [string, string][]; onChange: (v: string) => void }) {
   return (
-    <div className="flex rounded-xl border border-line bg-cream p-1">
+    <div className="flex rounded-xl border border-border-warm bg-canvas p-1">
       {options.map(([v, l]) => (
         <button
           key={v}
           onClick={() => onChange(v)}
-          className={clsx("flex-1 rounded-lg py-1.5 text-[13px] transition", value === v ? "bg-white font-medium text-brew shadow-sm" : "text-muted")}
+          className={clsx("flex-1 rounded-lg py-1.5 text-[13px] transition", value === v ? "bg-surface font-medium text-coffee shadow-sm" : "text-muted")}
         >
           {l}
         </button>

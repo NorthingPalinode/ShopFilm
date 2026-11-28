@@ -49,11 +49,11 @@ def builtin_presets() -> list[ModelProfile]:
     plan_base = settings.ark_agent_plan_base_url
     ark_base = settings.ark_base_url
     return [
-        # ---- Slot 1: LLM / VLM (SOTA SiliconFlow + Volcengine Agent Plan presets)
+        # ---- Slot 1: LLM / VLM (Single-model native multimodal presets)
         ModelProfile(
             id="preset_sf_deepseek_v41_flash",
             slot="llm",
-            label="硅基流动 · DeepSeek-V4.1-Flash（推荐 · 最新 V4.1 多模态）",
+            label="硅基流动 · DeepSeek-V4.1-Flash（推荐 · 多模态）",
             provider_type="openai_compatible",
             provider_label="SiliconFlow",
             model="deepseek-ai/DeepSeek-V4.1-Flash",
@@ -64,22 +64,9 @@ def builtin_presets() -> list[ModelProfile]:
             description="最新 DeepSeek-V4.1 原生多模态，文案创意、结构化分镜与商品识图一体化",
         ),
         ModelProfile(
-            id="preset_sf_deepseek_v4_pro",
-            slot="llm",
-            label="硅基流动 · DeepSeek-V4-Pro（旗舰推理）+ DeepSeek-V4.1-Flash（识图）",
-            provider_type="openai_compatible",
-            provider_label="SiliconFlow",
-            model="deepseek-ai/DeepSeek-V4-Pro",
-            vlm_model="deepseek-ai/DeepSeek-V4.1-Flash",
-            base_url=sf_base,
-            env_key_name="siliconflow_api_key",
-            is_preset=True,
-            description="DeepSeek V4 旗舰版写创意与分镜，商品识图自动调用 DeepSeek-V4.1-Flash",
-        ),
-        ModelProfile(
             id="preset_plan_deepseek_v41_flash",
             slot="llm",
-            label="Agent Plan · DeepSeek-V4.1-Flash（最新 V4.1 多模态）",
+            label="Agent Plan · DeepSeek-V4.1-Flash（多模态）",
             provider_type="openai_compatible",
             provider_label="Volcengine Agent Plan",
             model="deepseek-v4.1-flash",
@@ -92,7 +79,7 @@ def builtin_presets() -> list[ModelProfile]:
         ModelProfile(
             id="preset_plan_doubao_seed_21_pro",
             slot="llm",
-            label="Agent Plan · Doubao-Seed-2.1-Pro（豆包旗舰多模态）",
+            label="Agent Plan · Doubao-Seed-2.1-Pro（豆包旗舰）",
             provider_type="openai_compatible",
             provider_label="Volcengine Agent Plan",
             model="doubao-seed-2.1-pro",
@@ -131,7 +118,7 @@ def builtin_presets() -> list[ModelProfile]:
         ModelProfile(
             id="preset_plan_doubao_evolving",
             slot="llm",
-            label="Agent Plan · Doubao-Seed-Evolving（持续进化多模态）",
+            label="Agent Plan · Doubao-Seed-Evolving（持续进化）",
             provider_type="openai_compatible",
             provider_label="Volcengine Agent Plan",
             model="doubao-seed-evolving",
@@ -142,22 +129,9 @@ def builtin_presets() -> list[ModelProfile]:
             description="高频自动升级的 Agent 主力多模态模型",
         ),
         ModelProfile(
-            id="preset_sf_glm_53",
-            slot="llm",
-            label="硅基流动 · GLM-5.3 + Qwen3-VL-32B（识图）",
-            provider_type="openai_compatible",
-            provider_label="SiliconFlow",
-            model="zai-org/GLM-5.3",
-            vlm_model="Qwen/Qwen3-VL-32B-Instruct",
-            base_url=sf_base,
-            env_key_name="siliconflow_api_key",
-            is_preset=True,
-            description="硅基流动 GLM-5.3 旗舰文案 + Qwen3-VL-32B 视觉识图",
-        ),
-        ModelProfile(
             id="preset_sf_qwen3_vl_32b",
             slot="llm",
-            label="硅基流动 · Qwen3-VL-32B-Instruct（视觉多模态备选）",
+            label="硅基流动 · Qwen3-VL-32B-Instruct（高速多模态）",
             provider_type="openai_compatible",
             provider_label="SiliconFlow",
             model="Qwen/Qwen3-VL-32B-Instruct",
@@ -165,7 +139,7 @@ def builtin_presets() -> list[ModelProfile]:
             base_url=sf_base,
             env_key_name="siliconflow_api_key",
             is_preset=True,
-            description="无长思考延迟、响应极快的视觉多模态备选模型",
+            description="无长思考延迟、响应极快的单一视觉多模态模型",
         ),
         ModelProfile(
             id="preset_mock_llm",
@@ -217,7 +191,7 @@ def builtin_presets() -> list[ModelProfile]:
             env_key_name="ark_agent_plan_api_key",
             extra={"size": "1440x2560"},
             is_preset=True,
-            description="速度快、消耗 AFP 积分更低，适合快速抽首帧",
+            description="速度快，适合快速抽首帧",
         ),
         ModelProfile(
             id="preset_mock_image",
@@ -235,7 +209,7 @@ def builtin_presets() -> list[ModelProfile]:
         ModelProfile(
             id="preset_ark_seedance_25_flash",
             slot="video",
-            label="火山方舟按量 · Seedance 2.5 Flash（推荐 · 最新高速）",
+            label="火山方舟 · Seedance 2.5 Flash（推荐 · 最新高速）",
             provider_type="ark_video",
             provider_label="Volcengine Ark",
             model="doubao-seedance-2-5-flash-261115",
@@ -248,7 +222,7 @@ def builtin_presets() -> list[ModelProfile]:
         ModelProfile(
             id="preset_ark_seedance_25_pro",
             slot="video",
-            label="火山方舟按量 · Seedance 2.5 旗舰（720p 代表作）",
+            label="火山方舟 · Seedance 2.5 旗舰（720p 代表作）",
             provider_type="ark_video",
             provider_label="Volcengine Ark",
             model="doubao-seedance-2-5-260628",
@@ -261,7 +235,7 @@ def builtin_presets() -> list[ModelProfile]:
         ModelProfile(
             id="preset_ark_seedance_20_fast",
             slot="video",
-            label="火山方舟按量 · Seedance 2.0 Fast",
+            label="火山方舟 · Seedance 2.0 Fast",
             provider_type="ark_video",
             provider_label="Volcengine Ark",
             model="doubao-seedance-2-0-fast-260128",
@@ -274,7 +248,7 @@ def builtin_presets() -> list[ModelProfile]:
         ModelProfile(
             id="preset_ark_seedance_20",
             slot="video",
-            label="火山方舟按量 · Seedance 2.0 标准版",
+            label="火山方舟 · Seedance 2.0 标准版",
             provider_type="ark_video",
             provider_label="Volcengine Ark",
             model="doubao-seedance-2-0-260128",
@@ -287,7 +261,7 @@ def builtin_presets() -> list[ModelProfile]:
         ModelProfile(
             id="preset_ark_seedance_20_mini",
             slot="video",
-            label="火山方舟按量 · Seedance 2.0 Mini（低成本联调）",
+            label="火山方舟 · Seedance 2.0 Mini",
             provider_type="ark_video",
             provider_label="Volcengine Ark",
             model="doubao-seedance-2-0-mini-260615",
@@ -295,12 +269,12 @@ def builtin_presets() -> list[ModelProfile]:
             env_key_name="ark_api_key",
             extra={"resolution": "720p", "supports_last_frame": True, "int_duration": True},
             is_preset=True,
-            description="轻量省费版本，适合反复调试镜头提示词",
+            description="轻量版本，适合反复调试镜头提示词",
         ),
         ModelProfile(
             id="preset_plan_seedance_25_flash",
             slot="video",
-            label="Agent Plan · Seedance 2.5 Flash（需 Large/Max 套餐）",
+            label="Agent Plan · Seedance 2.5 Flash",
             provider_type="ark_video",
             provider_label="Volcengine Agent Plan",
             model="doubao-seedance-2.5-flash",
@@ -308,7 +282,20 @@ def builtin_presets() -> list[ModelProfile]:
             env_key_name="ark_agent_plan_api_key",
             extra={"resolution": "720p", "supports_last_frame": True, "int_duration": True},
             is_preset=True,
-            description="走 Agent Plan 套餐积分抵扣（需 Large/Max 档位）",
+            description="动作自然，适合光影与产品展示",
+        ),
+        ModelProfile(
+            id="preset_minimax_h3_lite",
+            slot="video",
+            label="MiniMax H3-Lite",
+            provider_type="minimax_video",
+            provider_label="MiniMax",
+            model="MiniMax-H3-Lite",
+            base_url=settings.minimax_base_url,
+            env_key_name="minimax_api_key",
+            extra={"resolution": "480p", "supports_last_frame": True, "int_duration": True},
+            is_preset=True,
+            description="适合反复试拍，成片可切换 768P",
         ),
         ModelProfile(
             id="preset_mock_video",
@@ -322,87 +309,44 @@ def builtin_presets() -> list[ModelProfile]:
             description="带 MOCK 水印的开发占位视频",
         ),
 
-        # ---- Slot 4: TTS (Kaikou-inspired: SiliconFlow CosyVoice2 + audio polish + Edge + Volc)
+        # ---- Slot 4: TTS (Agent Plan · Doubao seed-tts-2.0 preferred; Edge as free fallback)
         ModelProfile(
-            id="preset_sf_cosyvoice2_claire",
+            id="preset_plan_tts",
             slot="tts",
-            label="硅基流动 · CosyVoice2 温柔女声 claire（推荐 · Kaikou 润色）",
-            provider_type="siliconflow_tts",
-            provider_label="SiliconFlow CosyVoice2",
-            model="FunAudioLLM/CosyVoice2-0.5B",
-            voice="FunAudioLLM/CosyVoice2-0.5B:claire",
-            base_url=sf_base,
-            env_key_name="siliconflow_api_key",
-            extra={"speed": 1.04, "kaikou_polish": True},
+            label="Agent Plan · 豆包语音合成 2.0（推荐）",
+            provider_type="plan_tts",
+            provider_label="Volcengine Agent Plan",
+            model="doubao-seed-tts-2.0",
+            voice="zh_female_vv_uranus_bigtts",
+            env_key_name="ark_agent_plan_api_key",
+            extra={"style": "", "speech_rate": 0},
             is_preset=True,
-            description="复用硅基流动 Key，开源 CosyVoice2 + 去静音/响度拉平/轻压缩人声润色",
-        ),
-        ModelProfile(
-            id="preset_sf_cosyvoice2_diana",
-            slot="tts",
-            label="硅基流动 · CosyVoice2 欢快女声 diana（Kaikou 润色）",
-            provider_type="siliconflow_tts",
-            provider_label="SiliconFlow CosyVoice2",
-            model="FunAudioLLM/CosyVoice2-0.5B",
-            voice="FunAudioLLM/CosyVoice2-0.5B:diana",
-            base_url=sf_base,
-            env_key_name="siliconflow_api_key",
-            extra={"speed": 1.06, "kaikou_polish": True},
-            is_preset=True,
-            description="适合校园新品打卡、轻快活泼氛围",
-        ),
-        ModelProfile(
-            id="preset_sf_cosyvoice2_anna",
-            slot="tts",
-            label="硅基流动 · CosyVoice2 稳重女声 anna（Kaikou 润色）",
-            provider_type="siliconflow_tts",
-            provider_label="SiliconFlow CosyVoice2",
-            model="FunAudioLLM/CosyVoice2-0.5B",
-            voice="FunAudioLLM/CosyVoice2-0.5B:anna",
-            base_url=sf_base,
-            env_key_name="siliconflow_api_key",
-            extra={"speed": 1.03, "kaikou_polish": True},
-            is_preset=True,
-            description="温和克制、有商业短片旁白质感",
-        ),
-        ModelProfile(
-            id="preset_sf_cosyvoice2_alex",
-            slot="tts",
-            label="硅基流动 · CosyVoice2 稳重男声 alex（Kaikou 润色）",
-            provider_type="siliconflow_tts",
-            provider_label="SiliconFlow CosyVoice2",
-            model="FunAudioLLM/CosyVoice2-0.5B",
-            voice="FunAudioLLM/CosyVoice2-0.5B:alex",
-            base_url=sf_base,
-            env_key_name="siliconflow_api_key",
-            extra={"speed": 1.03, "kaikou_polish": True},
-            is_preset=True,
-            description="低沉温和男声，适合手冲/特调咖啡",
+            description="整段合成 + 字级时间戳切镜，支持自然语言语气指令",
         ),
         ModelProfile(
             id="preset_edge_xiaoxiao",
             slot="tts",
-            label="Edge TTS · 晓晓女声（免费兜底 · Kaikou 润色）",
+            label="Edge TTS · 晓晓",
             provider_type="edge_tts",
             provider_label="Edge TTS",
             model="edge-tts",
             voice=settings.edge_tts_voice,
-            extra={"kaikou_polish": True},
+            extra={"speech_rate": 0},
             is_preset=True,
-            description="免 API Key，适合开发阶段免费测试",
+            description="清晰平稳的普通话女声，同样整段合成 + 时间戳切镜",
         ),
         ModelProfile(
             id="preset_volc_tts",
             slot="tts",
-            label="豆包语音 · Volc TTS（需配置 AppID/Token）",
+            label="豆包语音 V1 · AppID/Token（旧接口）",
             provider_type="volc_tts",
             provider_label="Volcengine TTS",
             model="volcano_tts",
             voice=settings.volc_tts_voice,
             env_key_name="volc_tts_token",
-            extra={"appid": settings.volc_tts_appid, "cluster": settings.volc_tts_cluster, "kaikou_polish": True},
+            extra={"appid": settings.volc_tts_appid, "cluster": settings.volc_tts_cluster},
             is_preset=True,
-            description="火山引擎豆包大模型语音合成",
+            description="火山引擎豆包语音旧版接口（需单独开通）",
         ),
         ModelProfile(
             id="preset_mock_tts",
@@ -423,10 +367,10 @@ def _default_active() -> dict[str, str]:
     plan_ok = bool(settings.ark_agent_plan_api_key)
     ark_ok = bool(settings.ark_api_key)
     return {
-        "llm": "preset_sf_deepseek_v41_flash" if sf_ok else ("preset_plan_doubao_seed_21_pro" if plan_ok else "preset_mock_llm"),
+        "llm": "preset_plan_deepseek_v41_flash" if plan_ok else ("preset_sf_deepseek_v41_flash" if sf_ok else "preset_mock_llm"),
         "image": "preset_plan_seedream_55" if plan_ok else "preset_mock_image",
         "video": "preset_ark_seedance_25_flash" if ark_ok else ("preset_plan_seedance_25_flash" if plan_ok else "preset_mock_video"),
-        "tts": "preset_sf_cosyvoice2_claire" if sf_ok else "preset_edge_xiaoxiao",
+        "tts": "preset_plan_tts" if plan_ok else "preset_edge_xiaoxiao",
     }
 
 
@@ -542,6 +486,29 @@ def set_active(slot: Slot, profile_id: str) -> ModelProfile:
     return p
 
 
+def update_profile_options(slot: Slot, extra: dict, profile_id: str | None = None) -> ModelProfile:
+    """Persist per-model runtime options (e.g. resolution, size, supports_last_frame) for preset or custom profiles."""
+    if slot not in SLOTS:
+        raise ValueError(f"不支持的模型槽位：{slot}")
+    target = get_profile(profile_id) if profile_id else get_active_profile(slot)
+    if not target or target.slot != slot:
+        raise ValueError(f"模型配置不存在或不属于 {slot} 槽位")
+    clean = {k: v for k, v in (extra or {}).items() if v is not None}
+    raw = _load_raw()
+    if target.is_preset:
+        ov = (raw.setdefault("preset_overrides", {})).setdefault(target.id, {})
+        ov["extra"] = {**(ov.get("extra") or {}), **clean}
+    else:
+        custom: list[dict] = list(raw.get("custom") or [])
+        for item in custom:
+            if item.get("id") == target.id:
+                item["extra"] = {**(item.get("extra") or {}), **clean}
+                break
+        raw["custom"] = custom
+    _save_raw(raw)
+    return get_profile(target.id)  # type: ignore[return-value]
+
+
 def upsert_custom(data: dict) -> ModelProfile:
     slot = data.get("slot")
     if slot not in SLOTS:
@@ -616,6 +583,18 @@ def serialize_profile(p: ModelProfile) -> dict:
     d["has_api_key"] = bool(resolved_key)
     d["api_key_masked"] = _mask_key(resolved_key)
     d["key_source"] = "custom" if p.api_key else ("env" if resolved_key else "missing")
+    if p.slot == "video":
+        options = video_options(p)
+        option = next((item for item in options if item["resolution"] == p.extra.get("resolution")), options[0])
+        d["label"] = f'{model_display_name(p)} · {option["resolution"].upper()}'
+        d["description"] = option["description"]
+        d["display_name"] = model_display_name(p)
+        d["video_options"] = video_options(p)
+    elif p.slot == "image":
+        size = p.extra.get("size", "1440x2560")
+        resolution = {"1440x2560": "2K", "1080x1920": "1080P", "720x1280": "720P"}.get(size, size)
+        name = p.model.replace("doubao-seedream-", "Seedream ").replace("5-0-pro", "5.0 Pro").replace("-flash", " Flash")
+        d["label"] = "Pillow · 1080P · MOCK" if p.is_mock else f"{name} · {resolution}"
     return d
 
 
@@ -634,3 +613,217 @@ def registry_state() -> dict:
         "active": resolved_active,
         "slots": grouped,
     }
+
+
+def model_display_name(p: ModelProfile) -> str:
+    if p.is_mock:
+        return "FFmpeg · MOCK"
+    if p.provider_type == "minimax_video":
+        return "MiniMax H3-Lite"
+    names = {
+        "doubao-seedance-2.5-flash": "Seedance 2.5 Flash",
+        "doubao-seedance-2.5-pro": "Seedance 2.5 旗舰",
+        "doubao-seedance-2.0-fast": "Seedance 2.0 Fast",
+        "doubao-seedance-2.0": "Seedance 2.0",
+        "doubao-seedance-2.0-mini": "Seedance 2.0 Mini",
+    }
+    return names.get(p.model, p.model)
+
+
+def video_options(p: ModelProfile) -> list[dict]:
+    if p.is_mock:
+        delay = int(settings.mock_video_delay_sec)
+        return [dict(resolution="540p", seconds=[delay + 1, delay + 4], description="本地演示用，产物带 MOCK 水印")]
+    if p.provider_type == "minimax_video":
+        return [
+            dict(resolution="480p", seconds=[180, 300], description="适合反复试拍"),
+            dict(resolution="768p", seconds=[300, 420], description="画面更清楚，适合正式发布"),
+        ]
+    seconds, description = (
+        ([60, 120], "动作更自然，速度快") if "2.5-flash" in p.model else
+        ([150, 210], "画面细节更丰富") if "2.5" in p.model else
+        ([90, 150], "画面稳定，适合常用镜头")
+    )
+    return [dict(resolution=str(p.extra.get("resolution", "720p")).lower(), seconds=seconds, description=description)]
+
+
+def video_profile(profile_id: str | None = None, resolution: str | None = None) -> ModelProfile:
+    from dataclasses import replace
+
+    profile = get_profile(profile_id) if profile_id else get_active_profile("video")
+    if not profile or profile.slot != "video":
+        raise ValueError("视频模型不存在")
+    if resolution:
+        resolution = resolution.lower()
+        if resolution not in {opt["resolution"] for opt in video_options(profile)}:
+            raise ValueError("视频模型不支持该分辨率")
+        profile = replace(profile, extra={**profile.extra, "resolution": resolution})
+    return profile
+
+
+def estimate_production(shot_count: int, profile_id: str | None = None, resolution: str | None = None) -> dict:
+    import math
+
+    profile = video_profile(profile_id, resolution)
+    options = video_options(profile)
+    opt = next((opt for opt in options if opt["resolution"] == profile.extra.get("resolution", "").lower()), options[0])
+    waves = math.ceil(shot_count / max(1, settings.video_concurrency))
+    fixed = 24 if profile.is_mock else 105
+    return {
+        "min_seconds": fixed + opt["seconds"][0] * waves,
+        "max_seconds": fixed + opt["seconds"][1] * waves,
+        "shot_min_seconds": opt["seconds"][0],
+        "shot_max_seconds": opt["seconds"][1],
+        "model": f'{model_display_name(profile)} · {opt["resolution"].upper()}',
+        "duration": min(30, max(15, shot_count * (5 if shot_count <= 5 else 4))),
+    }
+
+
+# ================================================================ voice catalog (TTS board)
+VOICE_CATALOG: list[dict] = [
+    {
+        "key": "plan:vivi",
+        "profile_id": "preset_plan_tts",
+        "voice": "zh_female_vv_uranus_bigtts",
+        "name": "亲切自然 · 薇薇",
+        "gender": "female",
+        "desc": "温暖亲切、自然带笑意的日常普通话女声，情绪表现力强，像咖啡店熟客随口安利。",
+        "tags": ["种草推荐", "女性", "中文"],
+    },
+    {
+        "key": "plan:xiaohe",
+        "profile_id": "preset_plan_tts",
+        "voice": "zh_female_xiaohe_uranus_bigtts",
+        "name": "清爽干净 · 小何",
+        "gender": "female",
+        "desc": "清亮干净、吐字轻快的年轻女声，自然不腻，适合小红书日常探店与饮品种草。",
+        "tags": ["日常种草", "女性", "中文"],
+    },
+    {
+        "key": "plan:sisi",
+        "profile_id": "preset_plan_tts",
+        "voice": "zh_female_shuangkuaisisi_uranus_bigtts",
+        "name": "爽朗明快 · 思思",
+        "gender": "female",
+        "desc": "爽朗利落、节奏感强的活力女声，语调上扬有感染力，适合限时促销与新品发布。",
+        "tags": ["活力促销", "女性", "中文"],
+    },
+    {
+        "key": "plan:taozi",
+        "profile_id": "preset_plan_tts",
+        "voice": "zh_female_tianmeitaozi_uranus_bigtts",
+        "name": "甜美柔软 · 桃子",
+        "gender": "female",
+        "desc": "清亮柔软、略带甜感的温柔少女音，适合甜品烘焙、果茶特调与治愈下午茶。",
+        "tags": ["甜美治愈", "女性", "中文"],
+    },
+    {
+        "key": "edge:xiaoxiao",
+        "profile_id": "preset_edge_xiaoxiao",
+        "voice": "zh-CN-XiaoxiaoNeural",
+        "name": "标准自然 · 晓晓",
+        "gender": "female",
+        "desc": "清晰平稳、耐听大方的标准普通话女声，适合通用口播讲解。",
+        "tags": ["通用口播", "女性", "中文"],
+    },
+    {
+        "key": "plan:yunzhou",
+        "profile_id": "preset_plan_tts",
+        "voice": "zh_male_m191_uranus_bigtts",
+        "name": "沉稳温暖 · 云舟",
+        "gender": "male",
+        "desc": "低沉温和、富有磁性的质感男声，舒缓松弛，适合精品手冲咖啡与高级感氛围片。",
+        "tags": ["质感低音", "男性", "中文"],
+    },
+    {
+        "key": "plan:xuezhang",
+        "profile_id": "preset_plan_tts",
+        "voice": "zh_male_kailangxuezhang_uranus_bigtts",
+        "name": "阳光青春 · 开朗学长",
+        "gender": "male",
+        "desc": "阳光清亮、自带笑意的青春男声，亲和有朝气，适合校园打卡与朋友分享场景。",
+        "tags": ["校园阳光", "男性", "中文"],
+    },
+    {
+        "key": "plan:liufei",
+        "profile_id": "preset_plan_tts",
+        "voice": "zh_male_liufei_uranus_bigtts",
+        "name": "随性口语 · 刘飞",
+        "gender": "male",
+        "desc": "自然接地气、像街角老板和朋友随口聊天的生活化男声，毫无播音腔。",
+        "tags": ["生活口语", "男性", "中文"],
+    },
+]
+STYLE_PRESETS = [
+    {"label": "熟客聊天", "text": "像街角小店的老板跟熟客随口聊天，语气轻松自然、带点笑意，不要播音腔"},
+    {"label": "种草博主", "text": "像小红书种草博主分享好物，语气真诚有感染力，语速稍快，带一点小兴奋"},
+    {"label": "温柔治愈", "text": "语气温柔放松，像在安静的午后轻声推荐，语速稍慢，不要夸张"},
+    {"label": "元气活泼", "text": "语气元气满满、活泼俏皮，像和好朋友分享惊喜，充满笑意"},
+]
+
+
+def project_voice(key: str | None = None, style: str | None = None, speech_rate: int | None = None) -> ModelProfile:
+    from dataclasses import replace
+
+    profile = get_active_profile("tts")
+    if key:
+        voice = next((item for item in VOICE_CATALOG if item["key"] == key), None)
+        if not voice:
+            raise ValueError("音色不存在")
+        selected = get_profile(voice["profile_id"])
+        if not selected:
+            raise ValueError("该音色未配置")
+        profile = replace(selected, voice=voice["voice"])
+    extra = dict(profile.extra)
+    if style is not None:
+        extra["style"] = style
+    if speech_rate is not None:
+        extra["speech_rate"] = speech_rate
+    return replace(profile, extra=extra)
+
+
+def voice_state() -> dict:
+    tts = get_active_profile("tts")
+    cur = next((v for v in VOICE_CATALOG if v["profile_id"] == tts.id and v["voice"] == tts.voice), None)
+    extra = tts.extra or {}
+    voices = []
+    for v in VOICE_CATALOG:
+        prof = get_profile(v["profile_id"])
+        ok = bool(prof) and (prof.provider_type == "edge_tts" or bool(resolve_api_key(prof)))
+        voices.append({**v, "available": ok, "supports_style": v["profile_id"] == "preset_plan_tts"})
+    return {
+        "voices": voices,
+        "current": {
+            "key": cur["key"] if cur else None,
+            "profile_id": tts.id,
+            "label": (cur["name"] if cur else tts.label),
+            "style": extra.get("style") or "",
+            "speech_rate": int(extra.get("speech_rate") or 0),
+        },
+        "style_presets": STYLE_PRESETS,
+    }
+
+
+def set_tts_voice(key: str | None, style: str | None = None, speech_rate: int | None = None) -> dict:
+    """Activate a catalog voice (or just update style/rate of the active TTS preset)."""
+    raw = _load_raw()
+    if key:
+        v = next((x for x in VOICE_CATALOG if x["key"] == key), None)
+        if not v:
+            raise ValueError("音色不存在")
+        pid = v["profile_id"]
+        active = {**_default_active(), **(raw.get("active") or {})}
+        active["tts"] = pid
+        raw["active"] = active
+        ov = (raw.setdefault("preset_overrides", {})).setdefault(pid, {})
+        ov["voice"] = v["voice"]
+    pid = (raw.get("active") or {}).get("tts") or _default_active()["tts"]
+    ov = (raw.setdefault("preset_overrides", {})).setdefault(pid, {})
+    extra = dict(ov.get("extra") or {})
+    if style is not None:
+        extra["style"] = style.strip()[:200]
+    if speech_rate is not None:
+        extra["speech_rate"] = max(-50, min(100, int(speech_rate)))
+    ov["extra"] = extra
+    _save_raw(raw)
+    return voice_state()

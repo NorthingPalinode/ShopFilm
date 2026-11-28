@@ -31,9 +31,22 @@ class Project(Base):
     platform: Mapped[str] = mapped_column(String, default="xiaohongshu")
     campaign_goal: Mapped[str] = mapped_column(String, default="new_launch")
     selected_concept_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    target_shot_count: Mapped[int] = mapped_column(Integer, default=4)
+    video_profile_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    video_resolution: Mapped[str | None] = mapped_column(String, nullable=True)
+    video_last_frame: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    voice_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    voice_style: Mapped[str | None] = mapped_column(Text, nullable=True)
+    speech_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    template_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    style_override: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    subtitle_style: Mapped[str] = mapped_column(String, default="classic")
+    share_token: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     bgm_id: Mapped[str] = mapped_column(String, default="warm_cafe")
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
     autopilot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    journal: Mapped[list] = mapped_column(JSON, default=list)  # director's notes, see services/journal.py
+    publish_pack: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
@@ -123,6 +136,13 @@ class Shot(Base):
     active_video_task_id: Mapped[str | None] = mapped_column(String, nullable=True)
     tts_asset_id: Mapped[str | None] = mapped_column(String, nullable=True)
     tts_text: Mapped[str] = mapped_column(Text, default="")
+    tts_words: Mapped[list] = mapped_column(JSON, default=list)  # [[text, start, end]] relative to clip
+    transition_in: Mapped[str] = mapped_column(String, default="")  # xfade name into this shot ("" = auto)
+    recipe: Mapped[str] = mapped_column(String, default="")  # shot recipe id (services/shot_recipes.py)
+    keywords: Mapped[list] = mapped_column(JSON, default=list)       # subtitle words to highlight
+    ref_mode: Mapped[str] = mapped_column(String, default="product")  # product | none
+    primary_action: Mapped[str] = mapped_column(Text, default="")
+    end_state: Mapped[str] = mapped_column(Text, default="")
 
 
 class GenerationTask(Base):

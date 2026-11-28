@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import re
@@ -26,14 +27,26 @@ def ark_headers() -> dict:
     return {"Authorization": f"Bearer {settings.ark_api_key}", "Content-Type": "application/json"}
 
 
-async def download(url: str, out: Path, timeout: float = 120) -> Path:
+async def download(url: str, out: Path, timeout: float = 120, attempts: int = 4) -> Path:
+    """Stream a (paid) generation result to disk. Retries transient network failures: losing a finished
+    image or video to one dropped connection would otherwise fail the task and cost a re-generation."""
     out.parent.mkdir(parents=True, exist_ok=True)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        async with client.stream("GET", url) as r:
-            r.raise_for_status()
-            with open(out, "wb") as f:
-                async for chunk in r.aiter_bytes():
-                    f.write(chunk)
+    tmp = out.with_name(out.name + ".part")
+    for i in range(attempts):
+        try:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                async with client.stream("GET", url) as r:
+                    r.raise_for_status()
+                    with open(tmp, "wb") as f:
+                        async for chunk in r.aiter_bytes():
+                            f.write(chunk)
+            tmp.replace(out)
+            return out
+        except (httpx.TransportError, httpx.RemoteProtocolError) as e:
+            tmp.unlink(missing_ok=True)
+            if i == attempts - 1:
+                raise RuntimeError(f"下载生成结果失败（已重试 {attempts} 次）：{e}") from e
+            await asyncio.sleep(2 * (i + 1))
     return out
 
 
@@ -55,3 +68,16 @@ def parse_json_loose(text: str):
             except json.JSONDecodeError:
                 continue
     raise ValueError("模型输出不是合法 JSON")
+
+
+async def post_retry_connect(client: httpx.AsyncClient, url: str, attempts: int = 3, **kw) -> httpx.Response:
+    """POST that retries only when the connection could not be established (the request never reached the
+    server, so retrying cannot create a duplicate paid task)."""
+    for i in range(attempts):
+        try:
+            return await client.post(url, **kw)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if i == attempts - 1:
+                raise
+            await asyncio.sleep(2 * (i + 1))
+    raise RuntimeError("unreachable")

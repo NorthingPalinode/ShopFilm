@@ -51,8 +51,15 @@ async def llm_chat(
         "temperature": temperature,
         "response_format": {"type": "json_object"},
     }
+    # Interactive steps: skip long chain-of-thought (Ark reasoning models spend 30k+ chars thinking on a
+    # storyboard, i.e. ~100s of waiting). Rules are enforced in code anyway. Opt out with extra.thinking=true.
+    if "volces.com" in base and not (p.extra or {}).get("thinking"):
+        body["thinking"] = {"type": "disabled"}
     async with httpx.AsyncClient(timeout=180) as client:
         r = await client.post(f"{base}/chat/completions", headers=_auth_headers(p), json=body)
+        if r.status_code == 400 and "thinking" in r.text:
+            body.pop("thinking", None)
+            r = await client.post(f"{base}/chat/completions", headers=_auth_headers(p), json=body)
         if r.status_code == 400 and "response_format" in r.text:
             body.pop("response_format", None)
             r = await client.post(f"{base}/chat/completions", headers=_auth_headers(p), json=body)

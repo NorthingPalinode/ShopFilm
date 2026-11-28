@@ -1,9 +1,10 @@
+import os
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-STORAGE_DIR = BASE_DIR / "storage"
+STORAGE_DIR = Path(os.environ.get("SHOPFILM_STORAGE") or (BASE_DIR / "storage"))  # override for isolated test runs
 ASSETS_DIR = BASE_DIR / "assets"
 FONT_PATH = ASSETS_DIR / "fonts" / "NotoSansSC-VF.ttf"
 SEED_DIR = Path(__file__).resolve().parent / "seed"
@@ -42,6 +43,10 @@ class Settings(BaseSettings):
     ark_video_supports_last_frame: bool = True
     ark_video_int_duration: bool = True  # True if model accepts 3/4/5s directly
 
+    # MiniMax (H3 video). Mainland keys: https://api.minimax.cn ; international keys: https://api.minimax.io
+    minimax_api_key: str = ""
+    minimax_base_url: str = "https://api.minimax.cn"
+
     # Volcengine (Doubao) TTS & Edge TTS
     volc_tts_appid: str = ""
     volc_tts_token: str = ""
@@ -52,6 +57,7 @@ class Settings(BaseSettings):
 
     video_concurrency: int = 2
     image_concurrency: int = 3
+    keyframe_candidates: int = 2  # best-of-N keyframes judged by the vision critic
     video_poll_interval_sec: float = 5.0
     video_timeout_sec: int = 900
     mock_video_delay_sec: float = 4.0

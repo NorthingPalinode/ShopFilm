@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import CreativeBrief, ExportJob, GenerationTask, MediaAsset, Project, iso
 from ..services import model_registry, ops
+from ..services import shop, shot_recipes, templates
 from ..services.archive import archive_summary
 from ..services.bootstrap_assets import BGM_TRACKS
 from ..services.media import abs_path
@@ -19,13 +20,28 @@ router = APIRouter(prefix="/api")
 # ---------------------------------------------------------------- bodies
 class ProjectCreate(BaseModel):
     title: str | None = None
+    raw_prompt: str | None = None
+    campaign_goal: str = "new_launch"
+    target_shot_count: int = 4
+    video_profile_id: str | None = None
+    video_resolution: str | None = None
+    voice_key: str | None = None
+    template_id: str | None = None
+    bgm_id: str | None = None
 
 
 class ProjectPatch(BaseModel):
     title: str | None = None
-    platform: str | None = None
     campaign_goal: str | None = None
     bgm_id: str | None = None
+    target_shot_count: int | None = None
+    video_profile_id: str | None = None
+    video_resolution: str | None = None
+    video_last_frame: bool | None = None
+    voice_key: str | None = None
+    voice_style: str | None = None
+    speech_rate: int | None = None
+    template_id: str | None = None
 
 
 class AnalyzeBody(BaseModel):
@@ -66,6 +82,21 @@ class ActiveModelBody(BaseModel):
     profile_id: str
 
 
+class ModelOptionsBody(BaseModel):
+    slot: str
+    profile_id: str | None = None
+    extra: dict = {}
+
+
+class StoryboardGenerateBody(BaseModel):
+    shot_count: int | None = None
+
+
+class AddShotBody(BaseModel):
+    after_shot_id: str | None = None
+    shot_type: str = "process"
+
+
 class CustomModelBody(BaseModel):
     id: str | None = None
     slot: str
@@ -87,6 +118,19 @@ class BatchImportBody(BaseModel):
     models: list[dict]
 
 
+class VoiceBody(BaseModel):
+    key: str | None = None
+    style: str | None = None
+    speech_rate: int | None = None
+
+
+class VoicePreviewBody(BaseModel):
+    key: str
+    style: str | None = None
+    speech_rate: int | None = None
+    text: str | None = None
+
+
 # ---------------------------------------------------------------- system
 @router.get("/system/providers")
 def system_providers():
@@ -104,6 +148,17 @@ def system_set_active_model(body: ActiveModelBody):
         raise HTTPException(400, f"不支持的模型槽位：{body.slot}")
     try:
         model_registry.set_active(body.slot, body.profile_id)  # type: ignore[arg-type]
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"registry": model_registry.registry_state(), "providers": providers_info()}
+
+
+@router.put("/system/models/options")
+def system_update_model_options(body: ModelOptionsBody):
+    if body.slot not in model_registry.SLOTS:
+        raise HTTPException(400, f"不支持的模型槽位：{body.slot}")
+    try:
+        model_registry.update_profile_options(body.slot, body.extra, body.profile_id)  # type: ignore[arg-type]
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"registry": model_registry.registry_state(), "providers": providers_info()}
@@ -149,6 +204,33 @@ async def system_test_model(pid: str):
         raise HTTPException(404, str(e)) from e
 
 
+@router.get("/system/voices")
+def system_voices():
+    return model_registry.voice_state()
+
+
+@router.put("/system/voices")
+def system_set_voice(body: VoiceBody):
+    try:
+        state = model_registry.set_tts_voice(body.key, body.style, body.speech_rate)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {**state, "providers": providers_info()}
+
+
+@router.post("/system/voices/preview")
+async def system_preview_voice(body: VoicePreviewBody):
+    from ..services.providers import preview_voice
+
+    try:
+        url = await preview_voice(body.key, body.style, body.speech_rate, body.text)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"试听生成失败：{str(e)[:300]}") from e
+    return {"url": url}
+
+
 @router.get("/system/archive")
 def system_archive():
     return archive_summary()
@@ -159,24 +241,99 @@ def list_bgm():
     return [{k: v for k, v in t.items() if k != "file"} | {"url": f"/builtin/bgm/{t['file']}"} for t in BGM_TRACKS]
 
 
+@router.get("/system/estimate")
+def system_estimate(shot_count: int = 4, video_profile_id: str | None = None, video_resolution: str | None = None):
+    if not 3 <= shot_count <= 8:
+        raise HTTPException(422, "镜头数须为 3–8")
+    try:
+        estimate = model_registry.estimate_production(shot_count, video_profile_id, video_resolution)
+        if shop.active_card():
+            estimate["duration"] = min(30, estimate["duration"] + shop.CARD_SECONDS)
+        return estimate
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/shop")
+def get_shop():
+    return shop.load()
+
+
+@router.get("/templates")
+def list_templates():
+    return templates.all_templates()
+
+
+@router.put("/shop")
+def put_shop(body: shop.ShopSettings):
+    try:
+        return shop.update(body.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/shop/assets/{kind}")
+async def upload_shop_asset(kind: str, file: UploadFile = File(...)):
+    if kind not in ("logo", "qr"):
+        raise HTTPException(404, "不支持的店铺图片类型")
+    data = await file.read(shop.MAX_IMAGE_BYTES + 1)
+    if len(data) > shop.MAX_IMAGE_BYTES:
+        raise HTTPException(413, "图片不能超过 12 MB")
+    try:
+        return shop.save_image(kind, data)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(422, "无法读取图片，请上传 JPG、PNG 或 WebP") from exc
+
+
 # ---------------------------------------------------------------- projects
 @router.get("/projects")
 def list_projects(db: Session = Depends(get_db)):
     rows = db.scalars(select(Project).order_by(Project.updated_at.desc())).all()
-    out = []
-    for p in rows:
-        imgs = ops.product_images(db, p)
-        out.append({
-            "id": p.id, "title": p.title, "stage": p.stage, "is_demo": p.is_demo,
-            "updated_at": iso(p.updated_at),
-            "thumb": f"/media/{imgs[0].local_path}" if imgs else None,
-        })
-    return out
+    return [ops.project_summary(db, p) for p in rows]
+
+
+def configure_project(p: Project, values: dict):
+    template_id = values.get("template_id")
+    if template_id and template_id != p.template_id:
+        template = templates.find(template_id)
+        if not template:
+            raise HTTPException(404, "模板不存在")
+        values.setdefault("target_shot_count", template["shot_count"])
+        values.setdefault("campaign_goal", template["goal"])
+        values.setdefault("bgm_id", template["bgm_id"])
+        voice = next((item for item in model_registry.voice_state()["voices"] if item["key"] == template["voice_key"]), None)
+        if voice and voice["available"] and not model_registry.get_active_profile("tts").is_mock:
+            values.setdefault("voice_key", voice["key"])
+        p.subtitle_style = template["subtitle_style"]
+        p.style_override = None
+    elif "template_id" in values and not template_id and p.template_id:
+        p.subtitle_style = "classic"
+    count = values.get("target_shot_count")
+    if count is not None and not 3 <= count <= 8:
+        raise HTTPException(422, "镜头数须为 3–8")
+    if "campaign_goal" in values and values["campaign_goal"] not in ops.CAMPAIGN_GOALS:
+        raise HTTPException(422, "不支持的宣传目标")
+    rate = values.get("speech_rate")
+    if rate is not None and not -50 <= rate <= 100:
+        raise HTTPException(422, "语速超出范围")
+    try:
+        if "video_profile_id" in values and values["video_profile_id"] != p.video_profile_id:
+            values.setdefault("video_resolution", None)
+        if "video_profile_id" in values or "video_resolution" in values:
+            model_registry.video_profile(values.get("video_profile_id", p.video_profile_id), values.get("video_resolution", p.video_resolution))
+        if "voice_key" in values:
+            model_registry.project_voice(values["voice_key"])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    for key, value in values.items():
+        setattr(p, key, value)
 
 
 @router.post("/projects")
 def create_project(body: ProjectCreate, db: Session = Depends(get_db)):
     p = ops.create_project(db, body.title)
+    configure_project(p, body.model_dump(exclude={"title", "raw_prompt"}, exclude_unset=True))
+    p.brief.raw_prompt = body.raw_prompt or ""
     db.commit()
     return {"id": p.id}
 
@@ -198,8 +355,9 @@ def get_project(pid: str, db: Session = Depends(get_db)):
 @router.patch("/projects/{pid}")
 def patch_project(pid: str, body: ProjectPatch, db: Session = Depends(get_db)):
     p = ops.get_project(db, pid)
-    for k, v in body.model_dump(exclude_none=True).items():
-        setattr(p, k, v)
+    values = body.model_dump(exclude_unset=True)
+    nullable = {"video_profile_id", "video_resolution", "video_last_frame", "voice_key", "voice_style", "speech_rate", "template_id"}
+    configure_project(p, {key: val for key, val in values.items() if val is not None or key in nullable})
     ops.touch(p)
     db.commit()
     return ops.aggregate(db, p)
@@ -207,9 +365,54 @@ def patch_project(pid: str, body: ProjectPatch, db: Session = Depends(get_db)):
 
 @router.delete("/projects/{pid}")
 def delete_project(pid: str, db: Session = Depends(get_db)):
-    db.delete(ops.get_project(db, pid))
+    p = ops.get_project(db, pid)
+    if ((p.autopilot and p.autopilot.get("running"))
+            or db.scalar(select(GenerationTask.id).where(GenerationTask.project_id == pid, GenerationTask.status.in_(["pending", "running"])).limit(1))
+            or db.scalar(select(ExportJob.id).where(ExportJob.project_id == pid, ExportJob.status.in_(["pending", "rendering"])).limit(1))):
+        raise HTTPException(409, "作品正在生成，请在完成后删除")
+    db.delete(p)
     db.commit()
     return {"ok": True}
+
+
+@router.post("/projects/{pid}/reuse")
+def reuse_project(pid: str, db: Session = Depends(get_db)):
+    source = ops.get_project(db, pid)
+    p = ops.create_project(db)
+    for field in ("campaign_goal", "target_shot_count", "video_profile_id", "video_resolution", "video_last_frame", "voice_key", "voice_style", "speech_rate", "template_id", "bgm_id", "subtitle_style"):
+        setattr(p, field, getattr(source, field))
+    shots = ops.project_shots(db, source)
+    if shots:
+        p.target_shot_count = max(3, min(8, len(shots)))
+    concept = ops.selected_concept(db, source)
+    if concept:
+        p.style_override = {key: value for key, value in (concept.style_bible or {}).items() if key != "set"}
+    db.commit()
+    return {"id": p.id}
+
+
+@router.post("/projects/{pid}/template")
+def save_template(pid: str, db: Session = Depends(get_db)):
+    p = ops.get_project(db, pid)
+    concept = ops.selected_concept(db, p)
+    shots = ops.project_shots(db, p)
+    if not concept or len(shots) < 3:
+        raise HTTPException(409, "完成至少 3 个镜头的分镜后可保存模板")
+    actions = []
+    for i, shot in enumerate(shots):
+        fallback = "pull_back_outro" if i == len(shots) - 1 else "light_sweep" if i else "macro_push"
+        recipe = shot_recipes.get(shot.recipe) or shot_recipes.BY_ID[fallback]
+        actions.append({"id": recipe.id, "name": recipe.name})
+    cover = ops.project_summary(db, p)["thumb"] or "/templates/t1.jpg"
+    style = {key: value for key, value in (concept.style_bible or {}).items() if key != "set"}
+    return templates.save({
+        "source": p.id, "title": p.title, "category": p.brief.category or "通用", "goal": p.campaign_goal,
+        "description": "沿用这条作品的镜头结构、光线和声音风格。",
+        "shot_count": len(shots), "duration": sum(shot.duration_sec for shot in shots),
+        "shots": actions, "style_bible": style, "bgm_id": p.bgm_id, "subtitle_style": p.subtitle_style,
+        "subtitle_name": templates.SUBTITLE_NAMES.get(p.subtitle_style, templates.SUBTITLE_NAMES["classic"]),
+        "voice_key": p.voice_key or model_registry.voice_state()["current"]["key"], "cover_url": cover,
+    })
 
 
 @router.post("/projects/{pid}/autopilot")
@@ -276,11 +479,44 @@ def select_concept(pid: str, cid: str, db: Session = Depends(get_db)):
 
 # ---------------------------------------------------------------- step 3
 @router.post("/projects/{pid}/storyboard/generate")
-async def gen_storyboard(pid: str, db: Session = Depends(get_db)):
+async def gen_storyboard(pid: str, body: StoryboardGenerateBody | None = None, db: Session = Depends(get_db)):
     p = ops.get_project(db, pid)
-    await ops.generate_storyboard(db, p)
+    await ops.generate_storyboard(db, p, shot_count=body.shot_count if body else None)
+    db.commit()
+    try:  # voice-first: real speech length decides shot durations (cheap, a few seconds)
+        await ops.prepare_voice(db, ops.get_project(db, pid))
+        db.commit()
+    except Exception:  # noqa: BLE001  — never block the storyboard on TTS
+        db.rollback()
+    return ops.aggregate(db, ops.get_project(db, pid))
+
+
+@router.post("/projects/{pid}/shots")
+def create_shot(pid: str, body: AddShotBody | None = None, db: Session = Depends(get_db)):
+    p = ops.get_project(db, pid)
+    b = body or AddShotBody()
+    ops.add_shot(db, p, after_shot_id=b.after_shot_id, shot_type=b.shot_type)
     db.commit()
     return ops.aggregate(db, ops.get_project(db, pid))
+
+
+@router.delete("/shots/{sid}")
+def remove_shot(sid: str, db: Session = Depends(get_db)):
+    p = ops.delete_shot(db, ops.get_shot(db, sid))
+    db.commit()
+    return ops.aggregate(db, p)
+
+
+@router.post("/projects/{pid}/voice/prepare")
+async def prepare_voice(pid: str, db: Session = Depends(get_db)):
+    try:
+        info = await ops.prepare_voice(db, ops.get_project(db, pid))
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"配音失败：{str(e)[:300]}") from e
+    db.commit()
+    return {**ops.aggregate(db, ops.get_project(db, pid)), "voice": info}
 
 
 @router.patch("/shots/{sid}")
@@ -303,9 +539,21 @@ def gen_keyframes(pid: str, only_missing: bool = True, db: Session = Depends(get
 
 
 @router.post("/shots/{sid}/keyframe/regenerate")
-def regen_keyframe(sid: str, db: Session = Depends(get_db)):
-    t = ops.enqueue_keyframe(db, ops.get_shot(db, sid))
+async def regen_keyframe(sid: str, body: RegenerateBody | None = None, db: Session = Depends(get_db)):
+    body = body or RegenerateBody()
+    t = await ops.regenerate_keyframe(db, ops.get_shot(db, sid), body.feedback or "", body.chips or [])
     return {"task_id": t.id}
+
+
+class ChooseBody(BaseModel):
+    asset_id: str
+
+
+@router.post("/shots/{sid}/keyframe/choose")
+def choose_keyframe(sid: str, body: ChooseBody, db: Session = Depends(get_db)):
+    ops.choose_keyframe(db, ops.get_shot(db, sid), body.asset_id)
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/shots/{sid}/keyframe/approve")
@@ -365,6 +613,18 @@ def get_task(tid: str, db: Session = Depends(get_db)):
 def preview(pid: str, db: Session = Depends(get_db)):
     j = ops.enqueue_render(db, ops.get_project(db, pid), "preview")
     return {"job_id": j.id}
+
+
+@router.post("/projects/{pid}/publish-pack")
+async def publish_pack(pid: str, db: Session = Depends(get_db)):
+    try:
+        await ops.publish_pack(db, ops.get_project(db, pid))
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"发布包生成失败：{str(e)[:300]}") from e
+    db.commit()
+    return ops.aggregate(db, ops.get_project(db, pid))
 
 
 @router.get("/projects/{pid}/checklist")

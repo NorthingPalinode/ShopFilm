@@ -2,7 +2,7 @@
 
 - Demo product photos: program-drawn latte illustrations (3:4, like phone photos).
   Replace assets/demo/latte_*.jpg with real photos before submission.
-- BGM: procedurally synthesized ambient tracks (no third-party copyright).
+- BGM: real tracks by Kevin MacLeod (incompetech.com), CC BY 4.0, shipped in assets/bgm/.
 """
 from __future__ import annotations
 
@@ -20,20 +20,79 @@ from .media import run_ffmpeg
 DEMO_DIR = ASSETS_DIR / "demo"
 BGM_DIR = ASSETS_DIR / "bgm"
 
+# Real royalty-free music (CC BY 4.0, credit required — see AboutDialog / export notes).
 BGM_TRACKS = [
     {
         "id": "warm_cafe",
-        "title": "暖秋咖啡馆",
-        "author": "ShopFilm AI 程序合成",
-        "license": "原创程序合成，无第三方版权",
+        "title": "暖调咖啡馆 · Bossa",
+        "mood": "温暖、松弛的咖啡馆氛围",
+        "tags": ['温暖', '咖啡', '治愈', '舒缓'],
+        "author": "Kevin MacLeod (incompetech.com)",
+        "license": "“Bossa Antigua” Kevin MacLeod (incompetech.com) · Licensed under Creative Commons: By Attribution 4.0",
         "file": "warm_cafe.m4a",
     },
     {
+        "id": "cozy_acoustic",
+        "title": "温柔治愈 · 原声吉他",
+        "mood": "温柔、治愈、慢节奏",
+        "tags": ['温柔', '治愈', '舒缓', '甜品'],
+        "author": "Kevin MacLeod (incompetech.com)",
+        "license": "“Wholesome” Kevin MacLeod (incompetech.com) · Licensed under Creative Commons: By Attribution 4.0",
+        "file": "cozy_acoustic.m4a",
+    },
+    {
+        "id": "bright_lemon",
+        "title": "明亮轻快",
+        "mood": "清新明亮、轻快",
+        "tags": ['清新', '明亮', '轻快', '夏日'],
+        "author": "Kevin MacLeod (incompetech.com)",
+        "license": "“Easy Lemon” Kevin MacLeod (incompetech.com) · Licensed under Creative Commons: By Attribution 4.0",
+        "file": "bright_lemon.m4a",
+    },
+    {
         "id": "light_campus",
-        "title": "轻快校园午后",
-        "author": "ShopFilm AI 程序合成",
-        "license": "原创程序合成，无第三方版权",
+        "title": "元气节奏",
+        "mood": "阳光、有活力、节奏感",
+        "tags": ['元气', '校园', '活力', '快节奏'],
+        "author": "Kevin MacLeod (incompetech.com)",
+        "license": "“Life of Riley” Kevin MacLeod (incompetech.com) · Licensed under Creative Commons: By Attribution 4.0",
         "file": "light_campus.m4a",
+    },
+    {
+        "id": "carefree",
+        "title": "俏皮活泼",
+        "mood": "俏皮、无忧无虑",
+        "tags": ['俏皮', '可爱', '活泼'],
+        "author": "Kevin MacLeod (incompetech.com)",
+        "license": "“Carefree” Kevin MacLeod (incompetech.com) · Licensed under Creative Commons: By Attribution 4.0",
+        "file": "carefree.m4a",
+    },
+    {
+        "id": "happy_alley",
+        "title": "街角趣味",
+        "mood": "轻松幽默、有点小调皮",
+        "tags": ['趣味', '轻松', '街头'],
+        "author": "Kevin MacLeod (incompetech.com)",
+        "license": "“Happy Alley” Kevin MacLeod (incompetech.com) · Licensed under Creative Commons: By Attribution 4.0",
+        "file": "happy_alley.m4a",
+    },
+    {
+        "id": "lobby_jazz",
+        "title": "慵懒爵士",
+        "mood": "慵懒、质感、高级",
+        "tags": ['爵士', '质感', '高级', '夜晚'],
+        "author": "Kevin MacLeod (incompetech.com)",
+        "license": "“Lobby Time” Kevin MacLeod (incompetech.com) · Licensed under Creative Commons: By Attribution 4.0",
+        "file": "lobby_jazz.m4a",
+    },
+    {
+        "id": "lounge_elevator",
+        "title": "轻柔 Lounge",
+        "mood": "柔和背景、不抢戏",
+        "tags": ['柔和', '背景', '简约'],
+        "author": "Kevin MacLeod (incompetech.com)",
+        "license": "“Local Forecast - Elevator” Kevin MacLeod (incompetech.com) · Licensed under Creative Commons: By Attribution 4.0",
+        "file": "lounge_elevator.m4a",
     },
 ]
 
@@ -246,16 +305,34 @@ def _write_bgm(target: Path, chords, chord_len, arp_step, seed):
     wav.unlink(missing_ok=True)
 
 
+SFX_DIR = STORAGE_DIR / "cache" / "sfx"
+# Procedurally synthesized sound effects (no third-party copyright).
+SFX_SPECS = {
+    "whoosh": ["-f", "lavfi", "-i", "anoisesrc=color=pink:d=0.55:a=0.5",
+               "-af", "highpass=f=400,lowpass=f=5000,afade=t=in:d=0.32:curve=exp,afade=t=out:st=0.32:d=0.23,volume=0.9"],
+    "pop": ["-f", "lavfi", "-i", "aevalsrc='0.7*sin(2*PI*(520+900*exp(-t*28))*t)*exp(-t*16)':d=0.28:s=44100"],
+    "ding": ["-f", "lavfi", "-i",
+             "aevalsrc='0.45*sin(2*PI*1318.5*t)*exp(-t*5)+0.25*sin(2*PI*2637*t)*exp(-t*7)+0.15*sin(2*PI*1975.5*t)*exp(-t*6)':d=1.1:s=44100"],
+}
+
+
+def sfx_path(name: str) -> Path:
+    out = SFX_DIR / f"{name}.wav"
+    if not out.exists():
+        SFX_DIR.mkdir(parents=True, exist_ok=True)
+        run_ffmpeg([*SFX_SPECS[name], "-ac", "2", "-ar", "44100", str(out)])
+    return out
+
+
 def ensure_builtin_assets() -> None:
+    from .fonts import ensure_ass_font
+
+    for name in SFX_SPECS:
+        sfx_path(name)
+    ensure_ass_font()
     DEMO_DIR.mkdir(parents=True, exist_ok=True)
     BGM_DIR.mkdir(parents=True, exist_ok=True)
     if not (DEMO_DIR / "latte_1.jpg").exists():
         _draw_side_latte(DEMO_DIR / "latte_1.jpg")
     if not (DEMO_DIR / "latte_2.jpg").exists():
         _draw_top_latte(DEMO_DIR / "latte_2.jpg")
-    # F major: Fmaj7, Dm7, Bbmaj7, C6
-    if not (BGM_DIR / "warm_cafe.m4a").exists():
-        _write_bgm(BGM_DIR / "warm_cafe.m4a", [[65, 69, 72, 76], [62, 65, 69, 72], [58, 62, 65, 69], [60, 64, 67, 69]], 2.4, 0.6, 3)
-    # C major: C, G, Am, F (brighter, faster)
-    if not (BGM_DIR / "light_campus.m4a").exists():
-        _write_bgm(BGM_DIR / "light_campus.m4a", [[60, 64, 67, 72], [55, 59, 62, 67], [57, 60, 64, 69], [53, 57, 60, 65]], 1.6, 0.4, 5)

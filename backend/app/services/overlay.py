@@ -20,7 +20,7 @@ LEFT = 64
 BROWN = (74, 50, 34)
 OAT = (239, 231, 221)
 CREAM = (250, 248, 245)
-OVERLAY_VERSION = 3
+OVERLAY_VERSION = 4
 
 
 def overlay_inputs(shot, brief, is_last: bool) -> dict:
@@ -40,8 +40,12 @@ def overlay_path(shot_id: str, inputs: dict) -> Path:
     return STORAGE_DIR / "overlays" / f"{shot_id}_{short_hash(inputs)}.png"
 
 
-def ensure_overlay(shot, brief, is_last: bool) -> Path:
+def ensure_overlay(shot, brief, is_last: bool, with_subtitle: bool = True) -> Path:
+    """with_subtitle=False -> the "frame" layer (badge / outro card) burned into renders;
+    subtitles are rendered separately as animated ASS (services/subtitles.py)."""
     inputs = overlay_inputs(shot, brief, is_last)
+    if not with_subtitle:
+        inputs = {**inputs, "subtitle": ""}
     path = overlay_path(shot.id, inputs)
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -72,7 +76,7 @@ def render_overlay(o: dict) -> Image.Image:
     # --- outro card
     subtitle_bottom = SAFE_BOTTOM - 20
     if o["outro"]:
-        card_top, card_bot = 360, 840
+        card_top, card_bot = 280, 760  # high enough to clear the product in the lower half
         card = (LEFT, card_top, SAFE_RIGHT, card_bot)
         _shadowed(img, card, 40, CREAM + (240,), shadow_alpha=80, blur=26)
         cx0 = LEFT + 48
@@ -117,3 +121,7 @@ def render_overlay(o: dict) -> Image.Image:
             ty = y0 + 14 + i * line_h
             d.text((x, ty), ln, font=f, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(40, 25, 10, 160))
     return img
+
+
+def overlay_has_content(shot, is_last: bool) -> bool:
+    return bool(shot.overlay_badge_text) or bool(is_last or shot.shot_type == "outro")

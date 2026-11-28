@@ -17,11 +17,13 @@ from sqlalchemy import select
 from ..config import STORAGE_DIR, settings
 from ..db import session_scope
 from ..models import CreativeBrief, ExportJob, GenerationTask, MediaAsset, Project, Shot, now
-from . import director
+from . import director, journal, shop, video_qc
 from .archive import archive_media
 from .media import abs_path, register_asset, short_hash
-from .overlay import ensure_overlay
+from .overlay import ensure_overlay, overlay_has_content
 from .providers import get_image_provider, get_tts_provider, get_video_provider
+from .providers.tts import synth_script
+from .critic import critique_keyframes
 from .render import Segment, render
 
 log = logging.getLogger("shopfilm.worker")
@@ -117,22 +119,45 @@ class Worker:
             }
             prompt = t.prompt_used
             t.status, t.started_at, t.provider, t.model_name = "running", now(), provider.name, provider.model
-            out = STORAGE_DIR / "keyframes" / f"{shot.id}_v{t.version_no}.png"
+            n = max(1, int((t.params or {}).get("candidates", settings.keyframe_candidates)))
+            outs = [STORAGE_DIR / "keyframes" / f"{shot.id}_v{t.version_no}_c{k}.png" for k in range(n)]
             source_hash = keyframe_hash(shot, style)
-        await provider.generate(prompt, refs, out, ctx)
+            shot_snapshot = Shot(title=shot.title, visual_description_zh=shot.visual_description_zh)
+            proj = db.get(Project, t.project_id)
+            anchors = (proj.brief.visual_features or "") if proj and proj.brief else ""
+        # best-of-N: candidates in parallel, then the vision critic picks one against the product photo
+        results = await asyncio.gather(
+            *[provider.generate(prompt, refs, o, {**ctx, "variant": k}) for k, o in enumerate(outs)],
+            return_exceptions=True,
+        )
+        ok = [o for o, r in zip(outs, results) if not isinstance(r, Exception) and o.exists()]
+        if not ok:
+            raise next(r for r in results if isinstance(r, Exception))
+        critic = None
+        if len(ok) > 1 or refs:
+            critic = await critique_keyframes(refs[0] if refs else None, ok, shot_snapshot, anchors)
+        best = critic["best"] if critic else 0
         with session_scope() as db:
             t = db.get(GenerationTask, task_id)
             shot = db.get(Shot, t.shot_id)
-            asset = register_asset(db, t.project_id, "keyframe", out, provider.name, provider.is_mock)
-            t.status, t.result_asset_id, t.finished_at = "succeeded", asset.id, now()
-            shot.keyframe_asset_id = asset.id
+            assets = [register_asset(db, t.project_id, "keyframe", o, provider.name, provider.is_mock) for o in ok]
+            t.params = {**(t.params or {}), "candidates": [a.id for a in assets], "critic": critic}
+            t.status, t.result_asset_id, t.finished_at = "succeeded", assets[best].id, now()
+            shot.keyframe_asset_id = assets[best].id
             shot.keyframe_source_hash = source_hash
             shot.keyframe_approved = False
+            if critic:
+                sc = next((x for x in critic["scores"] if x["index"] == best), None)
+                journal.log(db, t.project_id, 3, "critic",
+                            f"镜头 {shot.order_index + 1} 首帧 {len(assets)} 选 1：AI 质检 {sc['total'] if sc else '—'} 分"
+                            f"{'' if critic['passed'] else '（建议修改）'}——{critic['summary'][:70]}",
+                            f"/media/{assets[best].local_path}")
 
     async def _video(self, task_id: str):
-        provider = get_video_provider()
         with session_scope() as db:
             t = db.get(GenerationTask, task_id)
+            params = t.params or {}
+            provider = get_video_provider(params.get("profile_id"), params.get("resolution"))
             first = abs_path(db.get(MediaAsset, t.input_keyframe_asset_id))
             last_id = (t.params or {}).get("last_frame_asset_id")
             last = abs_path(db.get(MediaAsset, last_id)) if last_id else None
@@ -169,34 +194,77 @@ class Worker:
             t.status, t.result_asset_id, t.finished_at = "succeeded", asset.id, now()
             shot = db.get(Shot, t.shot_id)
             shot.active_video_task_id = t.id
+            journal.log(db, t.project_id, 4, "video",
+                        f"镜头 {shot.order_index + 1} 视频生成完成（v{t.version_no}，用时 {int((now() - (t.started_at or now()).replace(tzinfo=now().tzinfo)).total_seconds())} 秒）"
+                        + (f"，按意见「{t.user_feedback_zh}」重拍" if t.user_feedback_zh else ""))
             proj = db.get(Project, t.project_id)
             if proj.stage in ("storyboard", "generating"):
                 proj.stage = "editing"
+            qc_ctx = None
+            if not provider.is_mock:
+                t.params = {**(t.params or {}), "qc_status": "running"}
+                # Compare against the clip's own first frame: it was already checked against the merchant photo,
+                # so QC only has to judge drift, not 480P softness vs. a sharp photo.
+                ref = db.get(MediaAsset, t.input_keyframe_asset_id) if t.input_keyframe_asset_id else None
+                qc_ctx = (
+                    abs_path(ref) if ref else None,
+                    Shot(title=shot.title, recipe=shot.recipe, camera_movement=shot.camera_movement,
+                         primary_action=shot.primary_action, visual_description_zh=shot.visual_description_zh),
+                    (proj.brief.visual_features or "") if proj.brief else "",
+                    shot.order_index,
+                )
+        if qc_ctx:
+            # run outside the video slot so the next clip is submitted right away
+            job = asyncio.create_task(self._video_qc(task_id, out, *qc_ctx))
+            self._bg.add(job)
+            job.add_done_callback(self._bg.discard)
+
+    async def _video_qc(self, task_id: str, video: Path, ref: Path | None, shot_snapshot: Shot, anchors: str, index: int):
+        """Advisory AI check of the finished clip; failures here never fail the generation task."""
+        qc = None
+        try:
+            qc = await video_qc.check_video(video, ref, shot_snapshot, anchors)
+        except Exception:  # noqa: BLE001
+            log.warning("video QC crashed", exc_info=True)
+        with session_scope() as db:
+            t = db.get(GenerationTask, task_id)
+            t.params = {**(t.params or {}), "qc": qc, "qc_status": "done" if qc else "skipped"}
+            if qc:
+                journal.log(db, t.project_id, 4, "video_qc",
+                            f"镜头 {index + 1} 视频质检 {qc['total']} 分"
+                            + ("，可以直接用" if qc["passed"] else f"（建议重拍：{'；'.join(qc['issues'][:2]) or qc['summary'][:40]}）"))
 
     # ------------------------------------------------------------ render jobs
     async def _ensure_tts(self, project_id: str, shot_ids: list[str]):
-        provider = get_tts_provider()
-        for sid in shot_ids:
-            with session_scope() as db:
-                shot = db.get(Shot, sid)
-                text = (shot.narration_text or "").strip()
+        """Whole-script narration: one synthesis for all shots, cut per shot by word timestamps."""
+        with session_scope() as db:
+            project = db.get(Project, project_id)
+            provider = get_tts_provider(project.voice_key, project.voice_style, project.speech_rate)
+            shots = [db.get(Shot, sid) for sid in shot_ids]
+            texts = [(s.narration_text or "").strip() for s in shots]
+            sig = short_hash(texts, provider.cache_key)
+            tag = f"{provider.cache_key}|{sig}"
+            fresh = True
+            for s, text in zip(shots, texts):
                 if not text:
-                    shot.tts_asset_id, shot.tts_text = None, ""
                     continue
-                existing_asset = db.get(MediaAsset, shot.tts_asset_id) if shot.tts_asset_id else None
-                if (
-                    existing_asset
-                    and shot.tts_text == text
-                    and existing_asset.source_provider == provider.cache_key
-                    and abs_path(existing_asset).exists()
-                ):
-                    continue
-            base = STORAGE_DIR / "audio" / f"{sid}_{short_hash(text, provider.cache_key)}"
-            out = await provider.synth(text, base)
-            with session_scope() as db:
+                a = db.get(MediaAsset, s.tts_asset_id) if s.tts_asset_id else None
+                if not (a and s.tts_text == text and a.source_provider == tag and abs_path(a).exists()):
+                    fresh = False
+            if fresh:
+                for s, text in zip(shots, texts):
+                    if not text:
+                        s.tts_asset_id, s.tts_text, s.tts_words = None, "", []
+                return
+        clips = await synth_script(provider, texts, STORAGE_DIR / "audio" / f"{project_id}_{sig}")
+        with session_scope() as db:
+            for sid, text, clip in zip(shot_ids, texts, clips):
                 shot = db.get(Shot, sid)
-                asset = register_asset(db, project_id, "tts_audio", out, provider.cache_key, provider.is_mock)
-                shot.tts_asset_id, shot.tts_text = asset.id, text
+                if not text or not clip.path:
+                    shot.tts_asset_id, shot.tts_text, shot.tts_words = None, "", []
+                    continue
+                asset = register_asset(db, project_id, "tts_audio", clip.path, tag, provider.is_mock, clip.duration or None)
+                shot.tts_asset_id, shot.tts_text, shot.tts_words = asset.id, text, clip.words
 
     async def _run_job(self, job_id: str):
         self._running.add(job_id)
@@ -214,14 +282,20 @@ class Worker:
                     job = db.get(ExportJob, job_id)
                     project = db.get(Project, job.project_id)
                     segments = build_segments(db, project, job.kind)
-                    kind, bgm = job.kind, project.bgm_id
+                    saved = job.config_snapshot or {}
+                    kind, bgm = job.kind, saved.get("bgm_id", project.bgm_id)
                     any_mock = any(s.is_mock for s in segments)
+                    shop_card = saved.get("shop_card")
                     stamp = time.strftime("%Y%m%d_%H%M%S")
                     if kind == "preview":
                         out = STORAGE_DIR / "previews" / f"{project.id}_{job.signature or stamp}.mp4"
                     else:
                         out = STORAGE_DIR / "exports" / f"ShopFilm_{project.id[:6]}_{stamp}{'_MOCK' if any_mock else ''}.mp4"
-                result = await asyncio.to_thread(render, segments, bgm, kind, out)
+                if shop_card:
+                    card = await asyncio.to_thread(shop.draw_card, shop_card, any_mock)
+                    segments.append(Segment("shop-card", shop.CARD_SECONDS, card, card.stem, True,
+                                            overlay=None, tts=None, is_mock=any_mock, transition="none", fixed_still=True))
+                result = await asyncio.to_thread(render, segments, bgm, kind, out, saved.get("subtitle_style") or "classic")
                 if kind == "export":
                     archive_media(
                         "exports",
@@ -241,6 +315,9 @@ class Worker:
                                            result.path, "ffmpeg", result.is_mock, result.duration)
                     job.status, job.output_asset_id, job.duration_sec = "succeeded", asset.id, result.duration
                     job.warnings, job.finished_at = result.warnings, now()
+                    if kind == "export":
+                        journal.log(db, job.project_id, 5, "export",
+                                    f"导出 {result.duration:.1f} 秒 1080×1920 成片：转场叠化、逐字动态字幕、配音时 BGM 自动让位、响度 -14 LUFS。")
                     if kind == "export":
                         db.get(Project, job.project_id).stage = "exported"
         except Exception as e:  # noqa: BLE001
@@ -262,6 +339,19 @@ def active_video_asset(db, shot: Shot) -> MediaAsset | None:
     return db.get(MediaAsset, t.result_asset_id)
 
 
+DEFAULT_TRANSITION = {"process": "fade", "hero": "zoomin", "outro": "fade"}
+
+
+def shot_keywords(shot: Shot, brief) -> list[str]:
+    kws = [k for k in (shot.keywords or []) if isinstance(k, str)]
+    num = director.price_number(brief.price_text) if brief else None
+    if num:
+        kws += [f"¥{num}", f"{num}元", f"{num}块", f"{num} 元"]
+    if brief and brief.promo_text:
+        kws.append(brief.promo_text)
+    return [k for k in dict.fromkeys(kws) if k]
+
+
 def build_segments(db, project: Project, kind: str) -> list[Segment]:
     shots = db.scalars(select(Shot).where(Shot.concept_id == project.selected_concept_id).order_by(Shot.order_index)).all()
     brief = project.brief
@@ -273,16 +363,22 @@ def build_segments(db, project: Project, kind: str) -> list[Segment]:
             raise ValueError(f"镜头 {i + 1} 还没有可用视频")
         src_asset = video or kf
         tts = db.get(MediaAsset, s.tts_asset_id) if s.tts_asset_id else None
+        is_last = i == len(shots) - 1
         segs.append(Segment(
             shot_id=s.id,
             duration=float(s.duration_sec),
             source=abs_path(src_asset),
             source_key=src_asset.id if src_asset else f"blank-{s.id}",
             is_still=video is None,
-            overlay=ensure_overlay(s, brief, i == len(shots) - 1),
+            overlay=ensure_overlay(s, brief, is_last, with_subtitle=False) if overlay_has_content(s, is_last) else None,
             tts=abs_path(tts),
             tts_duration=(tts.duration_sec or 0.0) if tts else 0.0,
             is_mock=bool(src_asset.is_mock) if src_asset else True,
+            subtitle=(s.narration_text if tts and s.narration_text else s.subtitle_text) or "",  # show what is spoken
+            words=(s.tts_words or []) if (s.tts_text or "") == (s.narration_text or "") else [],
+            keywords=shot_keywords(s, brief),
+            transition=s.transition_in or DEFAULT_TRANSITION.get(s.shot_type, "fade"),
+            is_outro=is_last or s.shot_type == "outro",
         ))
     return segs
 

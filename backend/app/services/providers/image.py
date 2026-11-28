@@ -12,7 +12,7 @@ from ..archive import archive_media
 from ..fonts import font, wrap_text
 from ..media import fit_cover
 from ..model_registry import ModelProfile, resolve_api_key
-from .common import download, image_data_url
+from .common import download, image_data_url, post_retry_connect
 
 KEYFRAME_SIZE = (1080, 1920)
 
@@ -129,7 +129,7 @@ class ArkSeedreamImage(ImageProvider):
 
         async with httpx.AsyncClient(timeout=180) as client:
             for _ in range(4):
-                r = await client.post(f"{base}/images/generations", headers=headers, json=body)
+                r = await post_retry_connect(client, f"{base}/images/generations", headers=headers, json=body)
                 if r.status_code != 400:
                     break
                 err_low = r.text.lower()

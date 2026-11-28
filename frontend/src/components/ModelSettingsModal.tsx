@@ -52,7 +52,7 @@ const PROVIDER_TYPES: Record<ModelSlot, { value: string; label: string }[]> = {
     { value: "siliconflow_tts", label: "硅基流动 TTS（CosyVoice2 / MOSS-TTSD，支持参考音色克隆）" },
     { value: "openai_tts", label: "通用/本地 OpenAI 兼容 /audio/speech（Qwen3-TTS / VoxCPM 等）" },
     { value: "volc_tts", label: "火山引擎豆包语音（AppID + Token）" },
-    { value: "edge_tts", label: "Edge TTS（免费音色）" },
+    { value: "edge_tts", label: "Edge TTS（晓晓）" },
   ],
 };
 
@@ -224,11 +224,11 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
               }}
               className={clsx(
                 "rounded-xl border px-3 py-2 text-left transition",
-                slot === s.slot ? "border-brew bg-brew text-oat shadow-sm" : "border-line bg-cream/60 text-brew hover:bg-oat/70",
+                slot === s.slot ? "border-coffee bg-coffee text-subtle shadow-sm" : "border-border-warm bg-canvas/60 text-coffee hover:bg-subtle/70",
               )}
             >
               <div className="text-[13px] font-semibold">{s.title}</div>
-              <div className={clsx("mt-0.5 truncate text-[11px]", slot === s.slot ? "text-oat/80" : "text-muted")}>
+              <div className={clsx("mt-0.5 truncate text-[11px]", slot === s.slot ? "text-subtle/80" : "text-muted")}>
                 {activeProfile?.model || "加载中…"}
               </div>
             </button>
@@ -268,9 +268,9 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
 
       {/* JSON Batch Import Drawer */}
       {showJson && (
-        <div className="mb-4 rounded-xl border border-ai/25 bg-ai-soft/40 p-4">
+        <div className="mb-4 rounded-xl border border-coffee/25 bg-accent-soft/40 p-4">
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-semibold text-brew">粘贴 JSON 或选择本地 .json 文件导入</span>
+            <span className="text-xs font-semibold text-coffee">粘贴 JSON 或选择本地 .json 文件导入</span>
             <div className="flex gap-2">
               <input
                 ref={fileRef}
@@ -294,7 +294,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
                       [
                         {
                           slot: "video",
-                          label: "我的火山按量 Seedance",
+                          label: "我的火山方舟 Seedance",
                           provider_type: "ark_video",
                           provider_label: "Volcengine Ark",
                           base_url: "https://ark.cn-beijing.volces.com/api/v3",
@@ -334,15 +334,15 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
 
       {/* Custom Model Form */}
       {showAdd && (
-        <div className="mb-4 space-y-3 rounded-xl border border-caramel/30 bg-cream/70 p-4">
+        <div className="mb-4 space-y-3 rounded-xl border border-coffee/30 bg-canvas/70 p-4">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-brew">向「{meta.title}」导入自定义模型</span>
+            <span className="text-sm font-semibold text-coffee">向「{meta.title}」导入自定义模型</span>
             <Badge tone="neutral">保存在本地 storage/model_settings.json（不上传仓库）</Badge>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <Label>显示名称</Label>
-              <input className={inputCls} placeholder="如：我的按量 Seedance" value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} />
+              <input className={inputCls} placeholder="如：我的方舟 Seedance" value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} />
             </div>
             <div>
               <Label>接口协议</Label>
@@ -388,10 +388,10 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
                   <Label>分辨率</Label>
                   <select className={inputCls} value={form.resolution} onChange={(e) => setForm({ ...form, resolution: e.target.value })}>
                     <option value="720p">720p（Seedance 最高支持，推荐）</option>
-                    <option value="480p">480p（低成本快速试拍）</option>
+                    <option value="480p">480p（反复试拍）</option>
                   </select>
                 </div>
-                <label className="flex items-center gap-2 self-end pb-2 text-xs text-brew">
+                <label className="flex items-center gap-2 self-end pb-2 text-xs text-coffee">
                   <input type="checkbox" checked={form.supports_last_frame} onChange={(e) => setForm({ ...form, supports_last_frame: e.target.checked })} />
                   支持首尾帧衔接（过程镜头自然过渡到成品杯）
                 </label>
@@ -418,7 +418,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
                     <input className={inputCls} placeholder="火山语音控制台 AppID" value={form.appid} onChange={(e) => setForm({ ...form, appid: e.target.value })} />
                   </div>
                 )}
-                <label className="flex items-center gap-2 self-end pb-2 text-xs text-brew">
+                <label className="flex items-center gap-2 self-end pb-2 text-xs text-coffee">
                   <input type="checkbox" checked={form.kaikou_polish} onChange={(e) => setForm({ ...form, kaikou_polish: e.target.checked })} />
                   启用 Kaikou 风格人声精修（去静音 + 响度拉平 + 轻压缩）
                 </label>
@@ -426,7 +426,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
             )}
           </div>
           <div className="flex items-center justify-between pt-1">
-            <label className="flex items-center gap-2 text-xs text-brew">
+            <label className="flex items-center gap-2 text-xs text-coffee">
               <input type="checkbox" checked={form.activate} onChange={(e) => setForm({ ...form, activate: e.target.checked })} />
               保存后立即启用为当前模型
             </label>
@@ -457,7 +457,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
                 key={p.id}
                 className={clsx(
                   "rounded-xl border p-3.5 transition",
-                  isActive ? "border-brew bg-cream/80 shadow-sm" : "border-line bg-white hover:border-oat-deep",
+                  isActive ? "border-coffee bg-canvas/80 shadow-sm" : "border-border-warm bg-surface hover:border-strong",
                 )}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -471,12 +471,12 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
                       <span
                         className={clsx(
                           "flex size-4 shrink-0 items-center justify-center rounded-full border",
-                          isActive ? "border-brew bg-brew text-oat" : "border-muted/50",
+                          isActive ? "border-coffee bg-coffee text-subtle" : "border-muted/50",
                         )}
                       >
                         {isActive && <Check className="size-2.5" />}
                       </span>
-                      <span className="text-sm font-semibold text-brew">{p.label}</span>
+                      <span className="text-sm font-semibold text-coffee">{p.label}</span>
                       {p.is_preset ? <Badge tone="neutral">预设</Badge> : <Badge tone="ai">自定义</Badge>}
                       {p.is_mock && <Badge tone="mock">MOCK</Badge>}
                       {!p.is_mock && p.provider_type !== "edge_tts" && (
@@ -490,7 +490,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
                       )}
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-2 pl-6 text-[12px] text-muted">
-                      <code className="rounded bg-oat/70 px-1.5 py-0.5 text-[11px] text-brew-soft">{p.model}</code>
+                      <code className="rounded bg-subtle/70 px-1.5 py-0.5 text-[11px] text-secondary">{p.model}</code>
                       {p.voice && <span className="text-[11px]">音色：{p.voice}</span>}
                       {p.description && <span>{p.description}</span>}
                     </div>
@@ -523,7 +523,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
                   <div
                     className={clsx(
                       "mt-2 flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px]",
-                      tr.ok ? "bg-green-50 text-ok" : "bg-red-50 text-bad",
+                      tr.ok ? "bg-green-50 text-success" : "bg-red-50 text-danger",
                     )}
                   >
                     {tr.ok ? <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" /> : <XCircle className="mt-0.5 size-3.5 shrink-0" />}
@@ -537,17 +537,17 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
       )}
 
       {/* Permanent Generation Archive Status Bar */}
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-cream/60 px-3.5 py-2.5 text-[12px] text-brew-soft">
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-warm bg-canvas/60 px-3.5 py-2.5 text-[12px] text-secondary">
         <div className="flex items-center gap-2">
-          <Archive className="size-4 text-caramel" />
-          <span className="font-medium text-brew">所有模型生成物永久归档</span>
+          <Archive className="size-4 text-coffee" />
+          <span className="font-medium text-coffee">所有模型生成物永久归档</span>
           <span className="text-muted">（每次 LLM / 生图 / 视频 / 配音 / 导出均自动落盘，绝不覆盖丢失）</span>
         </div>
         {archiveQ.data && (
           <div className="flex items-center gap-2 text-[11px] text-muted">
-            <Sparkles className="size-3 text-ai" />
+            <Sparkles className="size-3 text-coffee" />
             <span>
-              已归档 <strong className="text-brew">{archiveQ.data.total_files}</strong> 份（{fmtBytes(archiveQ.data.total_bytes)}）
+              已归档 <strong className="text-coffee">{archiveQ.data.total_files}</strong> 份（{fmtBytes(archiveQ.data.total_bytes)}）
             </span>
           </div>
         )}

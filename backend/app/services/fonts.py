@@ -1,8 +1,9 @@
 from functools import lru_cache
+from pathlib import Path
 
 from PIL import ImageFont
 
-from ..config import FONT_PATH
+from ..config import FONT_PATH, STORAGE_DIR
 
 WEIGHTS = {"regular": 400, "medium": 500, "bold": 700, "black": 900}
 
@@ -51,3 +52,32 @@ def balanced_wrap(text: str, fnt: ImageFont.FreeTypeFont, max_width: int) -> lis
     if fnt.getlength(a) <= max_width and fnt.getlength(b) <= max_width:
         return [a, b]
     return wrap_text(text, fnt, max_width)
+
+
+# ---------------------------------------------------------------- ASS / libass fonts
+ASS_FONT_DIR = STORAGE_DIR / "cache" / "fonts"
+ASS_FONT_FAMILY = "ShopFilm Heavy"
+
+
+def ensure_ass_font() -> Path:
+    """libass cannot pick weights of a variable font, so instance a static Black (900) cut once."""
+    out = ASS_FONT_DIR / "ShopFilmHeavy.ttf"
+    if out.exists():
+        return ASS_FONT_DIR
+    from fontTools.ttLib import TTFont
+    from fontTools.varLib import instancer
+
+    ASS_FONT_DIR.mkdir(parents=True, exist_ok=True)
+    f = instancer.instantiateVariableFont(TTFont(str(FONT_PATH)), {"wght": 900})
+    name = f["name"]
+    for rec in list(name.names):
+        if rec.nameID in (1, 4, 16):
+            name.setName(ASS_FONT_FAMILY, rec.nameID, rec.platformID, rec.platEncID, rec.langID)
+        elif rec.nameID == 6:
+            name.setName("ShopFilmHeavy", rec.nameID, rec.platformID, rec.platEncID, rec.langID)
+        elif rec.nameID in (2, 17):
+            name.setName("Regular", rec.nameID, rec.platformID, rec.platEncID, rec.langID)
+    tmp = out.with_suffix(".part.ttf")
+    f.save(str(tmp))
+    tmp.replace(out)
+    return ASS_FONT_DIR
