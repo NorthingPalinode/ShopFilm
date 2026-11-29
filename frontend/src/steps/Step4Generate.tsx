@@ -22,10 +22,10 @@ export function activeVideo(s: Shot): Task | undefined {
 export default function Step4Generate({ data, onNext }: { data: ProjectState; onNext: () => void }) {
   const id = data.project.id;
   const shots = data.shots;
-  const done = shots.filter((s) => activeVideo(s)).length;
+  const done = shots.filter((s) => activeVideo(s) && !s.video_too_short).length;
   const pct = shots.length ? Math.round((done / shots.length) * 100) : 0;
   const genAll = useProjectAction(id, () => api.genVideos(id));
-  const needStart = shots.some((s) => !activeVideo(s) && !["pending", "running"].includes(latestVideo(s)?.status ?? ""));
+  const needStart = shots.some((s) => (!activeVideo(s) || s.video_too_short) && !["pending", "running"].includes(latestVideo(s)?.status ?? ""));
 
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_300px]">
@@ -120,6 +120,11 @@ function GenCard({ shot, projectId }: { shot: Shot; projectId: string }) {
           </div>
         )}
         {t?.status === "succeeded" && <VideoQCBox task={t} shotId={shot.id} projectId={projectId} />}
+        {shot.video_too_short && !busy && t?.status !== "failed" && (
+          <Button size="sm" variant="outline" className="w-full" icon={<RotateCcw className="size-3.5" />} onClick={retry}>
+            按新配音重拍
+          </Button>
+        )}
         {t?.status === "failed" && (
           <>
             <p className="line-clamp-3 text-[12px] text-danger">{t.error}</p>

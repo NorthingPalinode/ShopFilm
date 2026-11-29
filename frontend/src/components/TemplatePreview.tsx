@@ -1,0 +1,75 @@
+import { useQuery } from "@tanstack/react-query";
+import { ArrowRight, Clapperboard, Film, Music, Palette as PaletteIcon, Type, X } from "lucide-react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
+import { api } from "../lib/api";
+import { goalLabel } from "../lib/production";
+import type { FilmTemplate } from "../lib/types";
+import { Badge, Button, Palette } from "./ui";
+
+export function TemplatePreview({ template, headingId, dialog = false, children }: {
+  template: FilmTemplate;
+  headingId?: string;
+  dialog?: boolean;
+  children: ReactNode;
+}) {
+  const bgm = useQuery({ queryKey: ["bgm"], queryFn: api.bgm });
+  const voices = useQuery({ queryKey: ["voices"], queryFn: api.voices });
+  const track = bgm.data?.find((item) => item.id === template.bgm_id);
+  const voice = voices.data?.voices.find((item) => item.key === template.voice_key);
+  const step = template.duration / Math.max(1, template.shot_count);
+  const Heading = dialog ? "h2" : "h1";
+  const SectionHeading = dialog ? "h3" : "h2";
+
+  return <div className="template-preview">
+    <div className="template-preview-intro">
+      <p className="mb-1.5 text-sm text-muted">{template.category} · {goalLabel(template.goal)}</p>
+      <Heading id={headingId} className="section-title">{template.title}</Heading>
+      <p className="mt-2 text-secondary">{template.description}</p>
+      <div className="my-3 flex flex-wrap gap-2">
+        <Badge>{template.shot_count} 镜 · 约 {template.duration} 秒</Badge>
+        <Badge>{template.style_bible.pace}</Badge>
+        {template.mine && <Badge tone="brew">我的模板</Badge>}
+      </div>
+      {children}
+    </div>
+    <figure className="template-preview-cover">
+      {template.cover_url
+        ? <img src={template.cover_url} alt={`${template.title}封面`} />
+        : <Film className="size-8 text-muted" aria-label="暂无封面" />}
+    </figure>
+    <div className="template-preview-facts">
+      <SectionHeading className="mb-2 flex items-center gap-2 text-base font-bold"><Clapperboard className="size-4" /> 镜头结构</SectionHeading>
+      <ol className="template-shot-list">{template.shots.map((shot, index) => <li key={index}>
+        <b>{shot.name}</b>
+        <small className="font-mono text-muted">{Math.round(index * step)}–{Math.round((index + 1) * step)} 秒</small>
+      </li>)}</ol>
+      <dl className="template-facts">
+        <div><dt><Music className="size-4" /> 背景音乐</dt><dd>{track?.title ?? "随模板配乐"}</dd>{track && <dd className="text-xs text-muted">{track.author} · {track.license}</dd>}</div>
+        <div><dt><Type className="size-4" /> 字幕与配音</dt><dd>{template.subtitle_name}</dd>{voice && <dd className="text-xs text-muted">{voice.name}</dd>}</div>
+        <div><dt><PaletteIcon className="size-4" /> 画面配色</dt><dd className="py-1"><Palette colors={template.style_bible.palette} size={20} /></dd></div>
+      </dl>
+    </div>
+  </div>;
+}
+
+export function TemplatePreviewDialog({ template, onDismiss, onUse }: {
+  template: FilmTemplate;
+  onDismiss: () => void;
+  onUse: (template: FilmTemplate) => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const headingId = useId();
+  useEffect(() => {
+    if (ref.current && !ref.current.open) ref.current.showModal();
+  }, []);
+
+  return <dialog ref={ref} className="template-dialog" aria-labelledby={headingId} onClose={onDismiss}>
+    <button type="button" className="template-dialog-close" aria-label="关闭模板详情" onClick={() => ref.current?.close()}><X className="size-5" /></button>
+    <TemplatePreview template={template} headingId={headingId} dialog>
+      <Button type="button" icon={<ArrowRight className="size-4" />} onClick={() => {
+        ref.current?.close();
+        onUse(template);
+      }}>用这个模板</Button>
+    </TemplatePreview>
+  </dialog>;
+}

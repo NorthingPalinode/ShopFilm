@@ -52,6 +52,8 @@ export interface Task {
   provider: string;
   model_name: string;
   error: string;
+  error_code?: string | null;
+  request_id?: string | null;
   feedback: string;
   change_summary: string;
   prompt_used: string;
@@ -96,6 +98,7 @@ export interface Shot {
   keyframe_prompt: string;
   video_prompt: string;
   char_limit: number;
+  voice_timed: boolean;
   ref_url: string | null;
   ref_mode: "product" | "none";
   tts_url: string | null;
@@ -114,6 +117,7 @@ export interface Shot {
   video_versions: Task[];
   active_video_task_id: string | null;
   video_stale: boolean;
+  video_too_short: boolean;
   tts_stale: boolean;
   overlay_url: string;
   start: number;
@@ -170,6 +174,7 @@ export interface ProductionEstimate {
   shot_max_seconds: number;
   model: string;
   duration: number;
+  duration_options: Record<number, number>;
 }
 
 export interface ProductionStatus extends ProductionEstimate {
@@ -185,11 +190,28 @@ export interface ProjectSettings {
   video_profile_id: string | null;
   video_resolution: string | null;
   video_last_frame?: boolean | null;
+  use_native_audio: boolean;
+  sound_only: boolean;
   voice_key: string | null;
   voice_style?: string | null;
   speech_rate?: number | null;
   template_id: string | null;
   bgm_id?: string;
+}
+
+export interface ShotRecipeItem {
+  id: string;
+  name: string;
+  pack: string;
+  pack_label: string;
+  roles: string[];
+  ref_mode: "product" | "none";
+  scale: string;
+  camera: string;
+  action: string;
+  job: string;
+  risk: string;
+  hook: boolean;
 }
 
 export interface FilmTemplate {
@@ -267,6 +289,7 @@ export interface ProjectState {
   edit_chips: string[];
   shots: Shot[];
   total_duration: number;
+  narration_target: number;
   end_card_seconds: number;
   preview: Job | null;
   preview_stale: boolean;
@@ -305,6 +328,7 @@ export interface Bgm {
   id: string;
   title: string;
   mood?: string;
+  tags?: string[];
   author: string;
   license: string;
   url: string;

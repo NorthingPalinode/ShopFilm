@@ -9,15 +9,16 @@ import { useProject, useProjectAction } from "../lib/hooks";
 import { timeRange } from "../lib/production";
 import type { ProjectState, Shot } from "../lib/types";
 
-const PIPELINE = ["看懂照片", "写分镜与口播", "首帧质检", "拍视频", "配音字幕合成"];
+const PIPELINE = ["看懂照片", "构思方案", "写口播、试配与首帧", "按配音拍视频", "合成成片"];
 
 function Shooting({ data }: { data: ProjectState }) {
   const { project, shots } = data;
+  const pipeline = project.sound_only ? ["看懂照片", "构思方案", "设计卖点贴片与首帧", "拍摄视频", "合成成片"] : PIPELINE;
   const { step, progress, remaining_seconds, model } = project.production;
   const restart = useProjectAction(project.id, () => api.autopilot(project.id));
   const error = project.autopilot?.error || (data.preview?.status === "failed" ? data.preview.error : "");
   const keyframes = shots.filter((shot) => shot.keyframe_url).length;
-  const videos = shots.filter((shot) => shot.active_video_task_id).length;
+  const videos = shots.filter((shot) => shot.active_video_task_id && !shot.video_too_short).length;
   return (
     <>
       <div className="page-head flex flex-wrap items-center gap-3">
@@ -47,18 +48,21 @@ function Shooting({ data }: { data: ProjectState }) {
                   {recording && <span className="absolute inset-0 grid place-items-center bg-ink/20 text-on-coffee"><Spinner className="size-6" /></span>}
                 </div>
                 <div className="px-2 py-2 text-[13px]"><b className="block truncate">{String(i + 1).padStart(2, "0")} {shot?.title ?? "镜头准备中"}</b>
-                  <span className={shot?.active_video_task_id ? "text-success" : "text-muted"}>{shot?.active_video_task_id ? "完成" : recording ? "拍摄中" : "等待中"}</span>
+                  <span className={shot?.active_video_task_id && !shot.video_too_short ? "text-success" : "text-muted"}>{recording ? "拍摄中" : shot?.video_too_short ? "待重拍" : shot?.active_video_task_id ? "完成" : "等待中"}</span>
                 </div>
               </div>
             );
           })}
         </div>
         <div className="flex flex-wrap gap-2" aria-label="拍摄步骤">
-          {PIPELINE.map((label, i) => <span key={label} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm ${step > i + 1 ? "bg-success-soft text-success" : step === i + 1 ? "bg-coffee text-on-coffee" : "bg-subtle text-muted"}`}>
+          {pipeline.map((label, i) => <span key={label} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm ${step > i + 1 ? "bg-success-soft text-success" : step === i + 1 ? "bg-coffee text-on-coffee" : "bg-subtle text-muted"}`}>
             {step > i + 1 && <Check className="size-4" />}{label} {i === 2 && shots.length ? `${keyframes}/${shots.length}` : i === 3 && shots.length ? `${videos}/${shots.length}` : ""}
           </span>)}
         </div>
-        <p className="mt-4 inline-flex gap-2 text-sm text-muted"><Clock className="mt-0.5 size-4" />关掉页面也不会中断，拍好后在「最近作品」里能看到。</p>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="inline-flex gap-2 text-sm text-muted"><Clock className="mt-0.5 size-4" />离开页面后会继续拍摄。</p>
+          <Link to="/works" className="studio-text-action">返回我的作品 <ArrowRight className="size-4" /></Link>
+        </div>
       </Card>
       <Card className="mt-5 p-4 sm:p-6">
         <h2 className="mb-3 flex items-center gap-2 text-xl font-extrabold"><BookOpenText className="size-5" />导演手记</h2>
@@ -108,7 +112,7 @@ function PublishAssistant({ data }: { data: ProjectState }) {
   const download = job?.status === "succeeded" && job.signature === data.preview?.signature;
   return (
     <Card className="self-start p-4 sm:p-6">
-      <h2 className="mb-3 text-2xl font-extrabold">发布助手</h2>
+      <h2 id="publish-heading" tabIndex={-1} className="section-title mb-3">发布助手</h2>
       <div className="mb-4 flex gap-5 border-b border-border-warm" aria-label="发布平台">
         {(["douyin", "xiaohongshu"] as const).map((key) => <button key={key} aria-pressed={key === platform} className={`border-b-[3px] px-2 pb-2 font-semibold ${key === platform ? "border-coffee text-ink" : "border-transparent text-muted"}`} onClick={() => { setPlatform(key); setTitleIndex(0); }}>{key === "douyin" ? "抖音" : "小红书"}</button>)}
       </div>
@@ -171,13 +175,16 @@ function FinishedFilm({ data }: { data: ProjectState }) {
   }
   return (
     <>
-      <div className="page-head flex flex-wrap items-center gap-3">
+      <div className="page-head flex flex-wrap items-center gap-2">
         <h1>{project.title}</h1><Badge tone="ok">成片已就绪</Badge>
-        <span className="w-full text-secondary sm:ml-auto sm:w-auto">{preview?.duration_sec ?? data.total_duration} 秒 · 9:16</span>
+        <div className="flex w-full flex-wrap items-center gap-3">
+          <span className="font-mono text-secondary">{preview?.duration_sec ?? data.total_duration} 秒 · 9:16</span>
+          <button className="studio-text-action ml-auto" onClick={() => document.getElementById("publish-heading")?.focus()}>前往发布助手 <ArrowRight className="size-4" /></button>
+        </div>
       </div>
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-10">
+      <div className="grid gap-4 md:grid-cols-[minmax(0,.74fr)_minmax(0,1.26fr)] lg:gap-6">
         <div className="min-w-0">
-          <video ref={player} src={preview?.url ?? undefined} poster={shots[0]?.keyframe_url ?? undefined} controls playsInline preload="metadata" className="mx-auto aspect-[9/16] w-full max-w-[335px] rounded-lg bg-ink object-contain shadow-popover" aria-label="成片预览" />
+          <video ref={player} src={preview?.url ?? undefined} poster={shots[0]?.keyframe_url ?? undefined} controls playsInline preload="metadata" className="mx-auto aspect-[9/16] w-full max-w-[188px] rounded-lg bg-ink object-contain sm:max-w-[250px] xl:max-w-[300px]" aria-label="成片预览" />
           {data.preview_stale && <div className="mx-auto mt-3 flex max-w-[390px] flex-wrap items-center justify-between gap-2 rounded-xl bg-accent-soft p-3 text-sm"><span>作品已修改，预览可以更新。</span><Button size="sm" loading={refresh.isPending} onClick={() => refresh.mutate(undefined)}>更新预览</Button></div>}
           <div aria-label="镜头缩略图" className="mx-auto mt-3 flex max-w-[390px] gap-2 overflow-x-auto py-1 scrollbar-thin">
             {shots.map((shot, i) => <button key={shot.id} title={shot.title} aria-label={`跳到镜头 ${i + 1} · ${shot.title}`} onClick={() => seek(shot)} className="grid h-[70px] w-12 shrink-0 place-items-center overflow-hidden rounded-md border border-border-warm bg-subtle text-muted">
@@ -198,8 +205,8 @@ function FinishedFilm({ data }: { data: ProjectState }) {
 
 export default function Production() {
   const { id = "" } = useParams();
-  const { data, isPending, error } = useProject(id);
-  if (!data) return <main className="app-width py-8">{isPending ? <Spinner /> : <p className="text-danger">{errMsg(error)}</p>}</main>;
+  const { data, isPending, error, refetch } = useProject(id);
+  if (!data) return <main className="app-width py-8">{isPending ? <p className="studio-message" role="status"><Spinner /> 正在加载作品…</p> : <div className="studio-message"><p>加载失败 · {errMsg(error)}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>重试</Button></div>}</main>;
   const ready = !data.project.autopilot?.running && data.preview?.status === "succeeded";
   const shooting = data.project.production.status === "running" || !!data.project.autopilot?.error || data.preview?.status === "failed";
   return <main className="app-width pb-18">

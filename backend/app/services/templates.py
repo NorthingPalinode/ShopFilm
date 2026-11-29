@@ -12,10 +12,31 @@ PATH = STORAGE_DIR / "templates.json"
 _lock = RLock()
 
 SUBTITLE_NAMES = {"classic": "逐字高亮", "pop": "大字弹出", "soft": "柔光字幕"}
+SOUND_ONLY_DURATION = 15
+SOUND_ONLY_SHOT_COUNT = 4
 
 
 def duration_for(count: int, max_duration: int = 30) -> int:
     return min(max_duration, max(15, count * (5 if count <= 5 else 4)))
+
+
+def shot_durations(total: int, roles: list[str], short_opening: bool) -> list[int]:
+    length, extra = divmod(total, len(roles))
+    lengths = [length + int(i < extra) for i in range(len(roles))]
+    if short_opening:
+        hero = roles.index("hero")
+        lengths[hero] += lengths[0] - 2
+        lengths[0] = 2
+    return lengths
+
+
+def drink_transition(index: int, role: str, prev_recipe: str = "") -> str:
+    if not index:
+        return ""
+    # Fast cut only right after a 2-second splash hook; craft/process/hero/outro flow with smooth fades.
+    if index == 1 and prev_recipe in shot_recipes.DRINK_HOOKS:
+        return "none"
+    return "fade"
 
 
 def preset(id, title, category, goal, description, actions, pace, light, palette, bgm, subtitle, voice, cover):
@@ -34,12 +55,12 @@ def preset(id, title, category, goal, description, actions, pace, light, palette
 
 BUILTINS = [
     preset("new-light", "新品首发 · 光影质感", "饮品 · 甜品", "new_launch",
-           "窗光扫过杯身，镜头慢慢贴近质感，最后一镜给出价格。适合想让新品看起来有格调的饮品和甜品。",
-           ("macro_push", "light_sweep", "orbit", "pull_back_outro"), "舒缓", "soft warm window light",
-           ["#F3E6D8", "#5A3726", "#C4966A"], "warm_cafe", "classic", "vivi", "t1.jpg"),
+           "先拍现制工艺与分层质感，再切吧台主角与干净价格尾卡。适合想让新品有广告质感的饮品和甜品。",
+           ("macro_push", "light_sweep", "bar_hero", "pull_back_outro"), "舒缓", "soft warm window light",
+           ["#F3E6D8", "#5A3726", "#C4966A"], "cozy_acoustic", "classic", "vivi", "t1.jpg"),
     preset("half-price", "第二杯半价 · 快节奏", "饮品", "promotion",
-           "开场直给，搭配节奏鲜明的大字字幕。优惠只引用你填写的活动。",
-           ("macro_push", "light_sweep", "hand_pickup", "still_outro"), "快节奏", "bright lateral light",
+           "开场直给工艺与食欲，搭配节奏鲜明的大字字幕。优惠只引用你填写的活动。",
+           ("macro_push", "light_sweep", "window_hold", "still_outro"), "快节奏", "bright lateral light",
            ["#FFF4D5", "#9A3F22", "#E2AA48"], "happy_alley", "pop", "sisi", "t2.jpg"),
     preset("autumn", "秋日限定 · 桂花香", "饮品 · 烘焙", "seasonal",
            "用温柔的木吉他串起秋日新品，拍出光线和香气的层次。",
@@ -95,13 +116,15 @@ def save(data: dict) -> dict:
 
 
 def plan(template: dict, brief, count: int, has_photo: bool) -> list[tuple[str, shot_recipes.Recipe]]:
-    allowed = shot_recipes.recipes_for(brief, has_photo)
+    allowed = shot_recipes.recipes_for(brief, has_photo, count)
     if not has_photo:
-        allowed = [r for r in shot_recipes.recipes_for(brief) if not r.needs and r.risk == "low"]
+        allowed += [r for r in shot_recipes.recipes_for(brief, shot_count=count) if r.ref_mode == "product" and not r.needs and r.risk == "low"]
     by_id = {r.id: r for r in allowed}
     ids = [item["id"] for item in template["shots"]]
     preferred = (ids[:-2] + [""] * count)[:count - 2] + ids[-2:]
     roles = ["process"] * (count - 2) + ["hero", "outro"]
+    if shot_recipes.pack_for(brief) == "drink":
+        return list(zip(roles, shot_recipes.drink_plan(allowed, count, preferred)))
     used: set[str] = set()
     risky = False
     result = []

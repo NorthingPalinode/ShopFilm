@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 from pathlib import Path
 
 import httpx
@@ -15,6 +16,16 @@ from ..model_registry import ModelProfile, resolve_api_key
 from .common import download, image_data_url, post_retry_connect
 
 KEYFRAME_SIZE = (1080, 1920)
+IMAGE_TEXT_REJECTION = "InputTextSensitiveContentDetected"
+
+
+def image_request_id(message: str) -> str | None:
+    match = re.search(r"\brequest id:\s*([a-z0-9_-]+)", message, re.IGNORECASE)
+    return match.group(1) if match else None
+
+
+def image_text_rejected(message: str) -> bool:
+    return re.search(rf"\b{IMAGE_TEXT_REJECTION}(?![\w.])", message) is not None
 
 
 class ImageProvider:
@@ -132,6 +143,13 @@ class ArkSeedreamImage(ImageProvider):
                 r = await post_retry_connect(client, f"{base}/images/generations", headers=headers, json=body)
                 if r.status_code != 400:
                     break
+                try:
+                    error = r.json().get("error")
+                except (ValueError, AttributeError):
+                    error = None
+                if isinstance(error, dict) and error.get("code") == IMAGE_TEXT_REJECTION:
+                    request_id = image_request_id(str(error.get("message", "")))
+                    raise RuntimeError(f"{IMAGE_TEXT_REJECTION} Request ID: {request_id}" if request_id else IMAGE_TEXT_REJECTION)
                 err_low = r.text.lower()
                 changed = False
                 if "sequential_image_generation" in err_low and "sequential_image_generation" in body:

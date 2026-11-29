@@ -21,10 +21,17 @@ router = APIRouter(prefix="/api")
 class ProjectCreate(BaseModel):
     title: str | None = None
     raw_prompt: str | None = None
+    product_name: str | None = None
+    category: str | None = None
+    price_text: str | None = None
+    promo_text: str | None = None
+    selling_points: list[str] | None = None
     campaign_goal: str = "new_launch"
     target_shot_count: int = 4
     video_profile_id: str | None = None
     video_resolution: str | None = None
+    use_native_audio: bool = True
+    sound_only: bool = False
     voice_key: str | None = None
     template_id: str | None = None
     bgm_id: str | None = None
@@ -38,6 +45,8 @@ class ProjectPatch(BaseModel):
     video_profile_id: str | None = None
     video_resolution: str | None = None
     video_last_frame: bool | None = None
+    use_native_audio: bool | None = None
+    sound_only: bool | None = None
     voice_key: str | None = None
     voice_style: str | None = None
     speech_rate: int | None = None
@@ -67,6 +76,10 @@ class RefineBody(BaseModel):
 class RegenerateBody(BaseModel):
     feedback: str = ""
     chips: list[str] = []
+
+
+class KeyframeRegenerateBody(RegenerateBody):
+    composition_only: bool = False
 
 
 class SelectVersionBody(BaseModel):
@@ -246,10 +259,10 @@ def system_estimate(shot_count: int = 4, video_profile_id: str | None = None, vi
     if not 3 <= shot_count <= 8:
         raise HTTPException(422, "镜头数须为 3–8")
     try:
-        estimate = model_registry.estimate_production(shot_count, video_profile_id, video_resolution)
-        if shop.active_card():
-            estimate["duration"] = min(30, estimate["duration"] + shop.CARD_SECONDS)
-        return estimate
+        return model_registry.estimate_production(
+            shot_count, video_profile_id, video_resolution,
+            end_card_seconds=shop.CARD_SECONDS if shop.active_card() else 0,
+        )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -262,6 +275,33 @@ def get_shop():
 @router.get("/templates")
 def list_templates():
     return templates.all_templates()
+
+
+@router.get("/recipes")
+def list_recipes():
+    pack_labels = {"drink": "饮品", "dessert": "甜品烘焙", "generic": "通用商品"}
+    seen: set[str] = set()
+    items = []
+    for pack_id, recipes in shot_recipes.PACKS.items():
+        for r in recipes:
+            if r.id in seen:
+                continue
+            seen.add(r.id)
+            items.append({
+                "id": r.id,
+                "name": r.name,
+                "pack": pack_id,
+                "pack_label": pack_labels.get(pack_id, pack_id),
+                "roles": list(r.roles),
+                "ref_mode": r.ref_mode,
+                "scale": r.scale,
+                "camera": r.camera,
+                "action": r.action,
+                "job": r.job,
+                "risk": r.risk,
+                "hook": r.hook,
+            })
+    return items
 
 
 @router.put("/shop")
@@ -311,6 +351,8 @@ def configure_project(p: Project, values: dict):
     count = values.get("target_shot_count")
     if count is not None and not 3 <= count <= 8:
         raise HTTPException(422, "镜头数须为 3–8")
+    if values.get("sound_only", p.sound_only):
+        values["target_shot_count"] = templates.SOUND_ONLY_SHOT_COUNT
     if "campaign_goal" in values and values["campaign_goal"] not in ops.CAMPAIGN_GOALS:
         raise HTTPException(422, "不支持的宣传目标")
     rate = values.get("speech_rate")
@@ -331,9 +373,35 @@ def configure_project(p: Project, values: dict):
 
 @router.post("/projects")
 def create_project(body: ProjectCreate, db: Session = Depends(get_db)):
-    p = ops.create_project(db, body.title)
-    configure_project(p, body.model_dump(exclude={"title", "raw_prompt"}, exclude_unset=True))
+    p = ops.create_project(db, body.title or (body.product_name.strip() if body.product_name else None))
+    configure_project(
+        p,
+        body.model_dump(
+            exclude={"title", "raw_prompt", "product_name", "category", "price_text", "promo_text", "selling_points"},
+            exclude_unset=True,
+        ),
+    )
     p.brief.raw_prompt = body.raw_prompt or ""
+    sources = dict(p.brief.field_sources or {})
+    if body.product_name and body.product_name.strip():
+        p.brief.name = body.product_name.strip()
+        sources["name"] = "user_form"
+    if body.category and body.category.strip():
+        p.brief.category = body.category.strip()
+        sources["category"] = "user_form"
+    if body.price_text is not None and body.price_text.strip():
+        p.brief.price_text = body.price_text.strip()
+        sources["price_text"] = "user_form"
+    if body.promo_text is not None and body.promo_text.strip():
+        p.brief.promo_text = body.promo_text.strip()
+        sources["promo_text"] = "user_form"
+    if body.selling_points:
+        cleaned = [x.strip() for x in body.selling_points if x and x.strip()][:5]
+        if cleaned:
+            p.brief.selling_points = cleaned
+            sources["selling_points"] = "user_form"
+    if sources:
+        p.brief.field_sources = sources
     db.commit()
     return {"id": p.id}
 
@@ -355,9 +423,12 @@ def get_project(pid: str, db: Session = Depends(get_db)):
 @router.patch("/projects/{pid}")
 def patch_project(pid: str, body: ProjectPatch, db: Session = Depends(get_db)):
     p = ops.get_project(db, pid)
+    prior_sound_only = p.sound_only
     values = body.model_dump(exclude_unset=True)
     nullable = {"video_profile_id", "video_resolution", "video_last_frame", "voice_key", "voice_style", "speech_rate", "template_id"}
     configure_project(p, {key: val for key, val in values.items() if val is not None or key in nullable})
+    if p.sound_only and not prior_sound_only:
+        ops.apply_sound_only_timing(db, p)
     ops.touch(p)
     db.commit()
     return ops.aggregate(db, p)
@@ -379,10 +450,10 @@ def delete_project(pid: str, db: Session = Depends(get_db)):
 def reuse_project(pid: str, db: Session = Depends(get_db)):
     source = ops.get_project(db, pid)
     p = ops.create_project(db)
-    for field in ("campaign_goal", "target_shot_count", "video_profile_id", "video_resolution", "video_last_frame", "voice_key", "voice_style", "speech_rate", "template_id", "bgm_id", "subtitle_style"):
+    for field in ("campaign_goal", "target_shot_count", "video_profile_id", "video_resolution", "video_last_frame", "voice_key", "voice_style", "speech_rate", "template_id", "bgm_id", "subtitle_style", "use_native_audio", "sound_only"):
         setattr(p, field, getattr(source, field))
     shots = ops.project_shots(db, source)
-    if shots:
+    if shots and not p.sound_only:
         p.target_shot_count = max(3, min(8, len(shots)))
     concept = ops.selected_concept(db, source)
     if concept:
@@ -408,7 +479,7 @@ def save_template(pid: str, db: Session = Depends(get_db)):
     return templates.save({
         "source": p.id, "title": p.title, "category": p.brief.category or "通用", "goal": p.campaign_goal,
         "description": "沿用这条作品的镜头结构、光线和声音风格。",
-        "shot_count": len(shots), "duration": sum(shot.duration_sec for shot in shots),
+        "shot_count": len(shots), "duration": round(sum(shot.timeline_duration for shot in shots), 6),
         "shots": actions, "style_bible": style, "bgm_id": p.bgm_id, "subtitle_style": p.subtitle_style,
         "subtitle_name": templates.SUBTITLE_NAMES.get(p.subtitle_style, templates.SUBTITLE_NAMES["classic"]),
         "voice_key": p.voice_key or model_registry.voice_state()["current"]["key"], "cover_url": cover,
@@ -483,10 +554,10 @@ async def gen_storyboard(pid: str, body: StoryboardGenerateBody | None = None, d
     p = ops.get_project(db, pid)
     await ops.generate_storyboard(db, p, shot_count=body.shot_count if body else None)
     db.commit()
-    try:  # voice-first: real speech length decides shot durations (cheap, a few seconds)
-        await ops.prepare_voice(db, ops.get_project(db, pid))
+    try:
+        await ops.prepare_voice(db, ops.get_project(db, pid), expand=True)
         db.commit()
-    except Exception:  # noqa: BLE001  — never block the storyboard on TTS
+    except Exception:  # noqa: BLE001 — keep the draft editable for a retry
         db.rollback()
     return ops.aggregate(db, ops.get_project(db, pid))
 
@@ -508,9 +579,9 @@ def remove_shot(sid: str, db: Session = Depends(get_db)):
 
 
 @router.post("/projects/{pid}/voice/prepare")
-async def prepare_voice(pid: str, db: Session = Depends(get_db)):
+async def prepare_voice(pid: str, expand: bool = False, db: Session = Depends(get_db)):
     try:
-        info = await ops.prepare_voice(db, ops.get_project(db, pid))
+        info = await ops.prepare_voice(db, ops.get_project(db, pid), expand=expand)
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
@@ -539,9 +610,11 @@ def gen_keyframes(pid: str, only_missing: bool = True, db: Session = Depends(get
 
 
 @router.post("/shots/{sid}/keyframe/regenerate")
-async def regen_keyframe(sid: str, body: RegenerateBody | None = None, db: Session = Depends(get_db)):
-    body = body or RegenerateBody()
-    t = await ops.regenerate_keyframe(db, ops.get_shot(db, sid), body.feedback or "", body.chips or [])
+async def regen_keyframe(sid: str, body: KeyframeRegenerateBody | None = None, db: Session = Depends(get_db)):
+    body = body or KeyframeRegenerateBody()
+    t = await ops.regenerate_keyframe(
+        db, ops.get_shot(db, sid), body.feedback, body.chips, composition_only=body.composition_only,
+    )
     return {"task_id": t.id}
 
 
@@ -568,20 +641,26 @@ def approve_keyframe(sid: str, approved: bool = True, db: Session = Depends(get_
 
 # ---------------------------------------------------------------- step 4/5
 @router.post("/projects/{pid}/videos/generate-all")
-def gen_videos(pid: str, db: Session = Depends(get_db)):
+async def gen_videos(pid: str, db: Session = Depends(get_db)):
     p = ops.get_project(db, pid)
     shots = ops.project_shots(db, p)
     not_ready = [s.order_index + 1 for s in shots if not s.keyframe_asset_id or not s.keyframe_approved]
     if not_ready:
         raise HTTPException(400, f"请先审核通过镜头 {not_ready} 的首帧")
+    await ops.ensure_voice_timing(db, p, for_video=True)
+    db.commit()
+    shots = ops.project_shots(db, p)
     for s in shots:
-        if not ops.active_video_asset(db, s):
+        if not ops.active_video_asset(db, s) or ops.video_too_short(db, s):
             ops.enqueue_video(db, s)
     return ops.aggregate(db, p)
 
 
 @router.post("/shots/{sid}/video/generate")
-def gen_video(sid: str, db: Session = Depends(get_db)):
+async def gen_video(sid: str, db: Session = Depends(get_db)):
+    shot = ops.get_shot(db, sid)
+    await ops.ensure_voice_timing(db, ops.get_project(db, shot.project_id), for_video=True)
+    db.commit()
     t = ops.enqueue_video(db, ops.get_shot(db, sid))
     return {"task_id": t.id}
 
@@ -590,6 +669,9 @@ def gen_video(sid: str, db: Session = Depends(get_db)):
 async def regen_video(sid: str, body: RegenerateBody, db: Session = Depends(get_db)):
     if not body.feedback.strip() and not body.chips:
         raise HTTPException(400, "请选择快捷修改或输入修改意见")
+    shot = ops.get_shot(db, sid)
+    await ops.ensure_voice_timing(db, ops.get_project(db, shot.project_id), for_video=True)
+    db.commit()
     t = await ops.regenerate_video(db, ops.get_shot(db, sid), body.feedback.strip(), body.chips)
     return {"task_id": t.id}
 
@@ -610,8 +692,10 @@ def get_task(tid: str, db: Session = Depends(get_db)):
 
 
 @router.post("/projects/{pid}/preview")
-def preview(pid: str, db: Session = Depends(get_db)):
-    j = ops.enqueue_render(db, ops.get_project(db, pid), "preview")
+async def preview(pid: str, db: Session = Depends(get_db)):
+    p = ops.get_project(db, pid)
+    await ops.ensure_voice_timing(db, p)
+    j = ops.enqueue_render(db, p, "preview")
     return {"job_id": j.id}
 
 
@@ -633,10 +717,12 @@ def get_checklist(pid: str, db: Session = Depends(get_db)):
 
 
 @router.post("/projects/{pid}/export")
-def export(pid: str, body: ExportBody, db: Session = Depends(get_db)):
+async def export(pid: str, body: ExportBody, db: Session = Depends(get_db)):
     if not body.confirmations.get("appearance"):
         raise HTTPException(400, "请先人工确认商品外观与实物一致")
-    j = ops.enqueue_render(db, ops.get_project(db, pid), "export", body.confirmations)
+    p = ops.get_project(db, pid)
+    await ops.ensure_voice_timing(db, p)
+    j = ops.enqueue_render(db, p, "export", body.confirmations)
     return {"job_id": j.id}
 
 

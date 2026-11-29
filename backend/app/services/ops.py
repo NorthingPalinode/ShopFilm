@@ -18,8 +18,9 @@ from . import director, journal, model_registry, shop, shot_recipes, templates
 from .bootstrap_assets import DEMO_DIR
 from .media import abs_path, fit_cover, register_asset, short_hash
 from .providers import get_tts_provider, get_video_provider
-from .render import MAX_TOTAL, MIN_TOTAL
-from .worker import active_video_asset, keyframe_hash, new_seed, worker
+from .providers.image import IMAGE_TEXT_REJECTION, image_request_id, image_text_rejected
+from .render import FPS, MAX_TOTAL, MIN_TOTAL, VOICE_LEAD, VOICE_TAIL
+from .worker import active_video_asset, cached_voice, keyframe_hash, new_seed, save_voice, synthesize_voice, video_too_short, voice_tag, worker
 
 EDITABLE_SHOT_FIELDS = {
     "title", "duration_sec", "camera_scale", "camera_movement", "visual_description_zh", "director_intent_zh",
@@ -89,8 +90,13 @@ def save_product_image(db: Session, p: Project, data: bytes) -> MediaAsset:
 def create_demo_project(db: Session) -> Project:
     demo = director.DEMO
     p = create_project(db, demo["project_title"])
+    p.platform = demo["platform"]
     p.campaign_goal, p.is_demo = demo["campaign_goal"], True
     p.brief.raw_prompt = demo["raw_prompt"]
+    form_fields = ("name", "category", "price_text", "promo_text", "selling_points")
+    for field in form_fields:
+        setattr(p.brief, field, demo["brief"][field])
+    p.brief.field_sources = dict.fromkeys(form_fields, "user_form")
     for name in demo["images"]:
         src = DEMO_DIR / name
         if src.exists():
@@ -110,9 +116,14 @@ async def analyze(db: Session, p: Project, raw_prompt: str | None) -> ProductBri
     db.commit()
     fields, sources = await director.analyze(b.raw_prompt, [i for i in images if i])
     b = db.get(ProductBrief, b.id)
+    prev_sources = dict(b.field_sources or {})
     for k, v in fields.items():
-        if k in BRIEF_FIELDS:
-            setattr(b, k, v)
+        if k not in BRIEF_FIELDS:
+            continue
+        if prev_sources.get(k) == "user_form" and getattr(b, k):
+            sources[k] = "user_form"
+            continue
+        setattr(b, k, v)
     b.field_sources = sources
     b.is_locked = False
     if b.name and p.title in ("未命名项目", ""):
@@ -247,6 +258,9 @@ async def generate_concepts(db: Session, p: Project, refine: str = "") -> list[C
         if p.style_override:
             for item in items:
                 item["style_bible"] = p.style_override
+    if p.sound_only:
+        for item in items:
+            item.update(duration_sec=templates.SOUND_ONLY_DURATION, audio_tone="饮品音效与背景音乐")
     rows = []
     for i, c in enumerate(items):
         row = CreativeBrief(project_id=p.id, round_no=last_round + 1, brief_version=b.version, refine_instruction=refine, **c)
@@ -299,18 +313,21 @@ async def generate_storyboard(db: Session, p: Project, shot_count: int | None = 
     concept = selected_concept(db, p)
     if not concept:
         raise HTTPException(400, "请先选择一个创意方案")
-    if shot_count is not None:
+    if p.sound_only:
+        p.target_shot_count = templates.SOUND_ONLY_SHOT_COUNT
+    elif shot_count is not None:
         p.target_shot_count = max(3, min(8, int(shot_count)))
     count = max(3, min(8, int(p.target_shot_count or 4)))
     existing = list(db.scalars(select(Shot).where(Shot.concept_id == concept.id)))
     db.commit()
     has_photo = bool(product_images(db, p))
-    max_duration = int(MAX_TOTAL) - (shop.CARD_SECONDS if shop.active_card() else 0)
+    max_duration = (templates.SOUND_ONLY_DURATION if p.sound_only else int(MAX_TOTAL)) - (shop.CARD_SECONDS if shop.active_card() else 0)
     template = templates.find(p.template_id)
     if template:
-        items, set_zh = await director.generate_template_storyboard(p.brief, concept, template, count, has_photo, max_duration)
+        items, set_zh = await director.generate_template_storyboard(p.brief, concept, template, count, has_photo, max_duration,
+                                                                   sound_only=p.sound_only)
     else:
-        items, set_zh = await director.generate_storyboard(p.brief, concept, count, has_photo, max_duration)
+        items, set_zh = await director.generate_storyboard(p.brief, concept, count, has_photo, max_duration, sound_only=p.sound_only)
     # shared set/props line: every keyframe and video prompt reuses it so shots look like one continuous scene
     concept.style_bible = {**(concept.style_bible or {}), "set": set_zh}
     for s in existing:
@@ -318,8 +335,7 @@ async def generate_storyboard(db: Session, p: Project, shot_count: int | None = 
     imgs = product_images(db, p)
     shots = []
     for i, s in enumerate(items):
-        # Reference strategy: only shots that show the finished product are locked to the merchant photo;
-        # ingredient / process close-ups are generated without it (no stray cup in a macro shot).
+        # Product shots and product close-ups share the main photo; raw ingredients and sets have no reference.
         ref_id = None
         if imgs and s.get("ref_mode", "product") == "product":
             ref_id = imgs[0].id  # the main photo matches the product anchors the critic checks against
@@ -339,6 +355,10 @@ async def generate_storyboard(db: Session, p: Project, shot_count: int | None = 
 def _reindex_shots(shots: list[Shot]) -> None:
     for idx, s in enumerate(shots):
         s.order_index = idx
+        if idx and s.duration_sec == 2:
+            s.duration_sec = 3
+            if s.voice_duration_sec is not None:
+                s.voice_duration_sec = max(3, s.voice_duration_sec)
 
 
 def add_shot(db: Session, p: Project, after_shot_id: str | None = None, shot_type: str = "process") -> Shot:
@@ -349,7 +369,7 @@ def add_shot(db: Session, p: Project, after_shot_id: str | None = None, shot_typ
     if len(shots) >= 8:
         raise HTTPException(400, "最多支持 8 个镜头")
     st = shot_type if shot_type in ("process", "hero", "outro") else "process"
-    total_now = sum(s.duration_sec for s in shots)
+    total_now = sum(s.timeline_duration for s in shots)
     dur = 5 if total_now + 5 <= 25 else (4 if total_now + 4 <= 30 else 3)
     imgs = product_images(db, p)
     ref_mode = "product" if (st in ("hero", "outro") or bool(imgs)) else "none"
@@ -373,8 +393,8 @@ def add_shot(db: Session, p: Project, after_shot_id: str | None = None, shot_typ
         director_intent_zh="补充视觉节奏与细节层次，让整体成片更连贯",
         photo_elements_zh="商品主体参考你的照片" if ref_id else "",
         ai_elements_zh="桌面光线与背景氛围为 AI 补充",
-        narration_text=f"细看这杯{name}，质感在线"[:director.char_limit(dur)],
-        subtitle_text=f"细看这杯{name}，质感在线"[:director.char_limit(dur)],
+        narration_text=f"细看这杯{name}，质感在线"[:director.NARRATION_LIMIT],
+        subtitle_text=f"细看这杯{name}，质感在线"[:director.NARRATION_LIMIT],
         overlay_badge_text="",
         keyframe_prompt=f"Close-up commercial shot of {vf} on a clean wooden cafe table, {light}, {pos}, vertical 9:16",
         video_prompt=f"Gentle slow push-in toward {vf}, natural window sunlight shimmering, {light}",
@@ -407,6 +427,9 @@ def delete_shot(db: Session, shot: Shot) -> Project:
     if len(shots) <= 1:
         raise HTTPException(400, "至少需要保留 1 个镜头")
     remaining = [s for s in shots if s.id != shot.id]
+    too_few = next((recipe for s in remaining if (recipe := shot_recipes.get(s.recipe)) and recipe.min_shots > len(remaining)), None)
+    if too_few:
+        raise HTTPException(422, f"「{too_few.name}」镜头需要至少 {too_few.min_shots} 镜，请先移除该镜头")
     db.delete(shot)
     db.flush()
     _reindex_shots(remaining)
@@ -416,60 +439,173 @@ def delete_shot(db: Session, shot: Shot) -> Project:
 
 
 # ================================================================ voice-first timing
-VOICE_LEAD, VOICE_TAIL = 0.25, 0.45
+def apply_sound_only_timing(db: Session, p: Project) -> None:
+    shots = project_shots(db, p)
+    if not shots:
+        return
+    roles = [shot.shot_type for shot in shots]
+    opening = shots[0]
+    short = "hero" in roles and shot_recipes.allows_short_opening(opening.recipe, opening.order_index, opening.ref_mode)
+    card = shop.CARD_SECONDS if shop.active_card() else 0
+    total = max(templates.SOUND_ONLY_DURATION - card, 3 * len(shots) - int(short))
+    for shot, duration in zip(shots, templates.shot_durations(total, roles, short)):
+        shot.duration_sec = duration
+        shot.voice_duration_sec = None
 
 
-def _voice_name(p: Project) -> str:
-    from .providers import providers_info
-    return providers_info(p)["tts"]["model"]
-
-
-async def prepare_voice(db: Session, p: Project) -> dict:
-    """Synthesize the narration first, then fit each shot's duration to the real speech length.
-
-    duration = clamp(ceil(lead + speech + tail), 3, 5); if the total falls under 15s the extra
-    seconds go to hero/outro shots first. Returns {"changed": [...], "too_long": [...]}.
-    """
+async def prepare_voice(db: Session, p: Project, *, expand: bool = False) -> dict:
+    """Refine the script against a word budget, then time shots from the accepted audio."""
     shots = project_shots(db, p)
     if not shots:
         raise HTTPException(400, "还没有分镜")
-    ids = [s.id for s in shots]
+    if p.sound_only:
+        total = sum(shot.duration_sec for shot in shots) + (shop.CARD_SECONDS if shop.active_card() else 0)
+        return {"changed": [], "expanded": [], "total_duration": total, "retake": []}
     pid = p.id
+    version = p.updated_at.replace(tzinfo=None)
+    brief = p.brief
+    provider = get_tts_provider(p.voice_key, p.voice_style, p.speech_rate)
+    ids = [s.id for s in shots]
+    original = [s.narration_text.strip() for s in shots]
+    texts = original
+    card = shop.CARD_SECONDS if shop.active_card() else 0
+    cap = int(MAX_TOTAL) - card
+    if expand and not any(texts):
+        raise HTTPException(422, "请先为分镜填写口播，再扩充文案")
+    clips = cached_voice(db, shots, texts, voice_tag(provider, texts))
+    reuse_audio = clips is not None
     db.commit()
-    await worker._ensure_tts(pid, ids)
-    p = get_project(db, pid)
-    shots = project_shots(db, p)
-    changed, too_long, minimum = [], [], {}
-    for i, s in enumerate(shots):
-        a = db.get(MediaAsset, s.tts_asset_id) if s.tts_asset_id else None
-        if not a or not a.duration_sec:
-            continue
-        need = VOICE_LEAD + a.duration_sec + VOICE_TAIL
-        d = max(3, min(5, math.ceil(need - 0.05)))
-        minimum[s.id] = d
-        if need > 5.2:
-            too_long.append(i + 1)
-        if d != s.duration_sec:
-            changed.append(i + 1)
-            s.duration_sec = d
-    order = sorted(shots, key=lambda s: {"hero": 0, "outro": 1}.get(s.shot_type, 2))
-    while sum(s.duration_sec for s in shots) < MIN_TOTAL and any(s.duration_sec < 5 for s in shots):
-        for s in order:
-            if s.duration_sec < 5 and sum(x.duration_sec for x in shots) < MIN_TOTAL:
-                s.duration_sec += 1
-    cap = MAX_TOTAL - (shop.CARD_SECONDS if shop.active_card() else 0)
-    for s in reversed(shots):
-        excess = sum(item.duration_sec for item in shots) - cap
-        if excess <= 0:
+    if clips is None:
+        clips = await synthesize_voice(pid, provider, texts)
+
+    opening = shots[0]
+    short = opening.duration_sec == 2 and shot_recipes.allows_short_opening(opening.recipe, opening.order_index, opening.ref_mode)
+    hero = next((i for i, shot in enumerate(shots) if shot.shot_type == "hero"), None)
+
+    def durations(audio):
+        lengths = [math.ceil((clip.duration + VOICE_LEAD + VOICE_TAIL) * FPS) / FPS
+                   if clip.path else shot.duration_sec for shot, clip in zip(shots, audio)]
+        if short and hero is not None:
+            lengths[0] = max(2, lengths[0])
+            lengths[hero] = max(lengths[hero], min(shots[hero].duration_sec, cap - sum(lengths) + lengths[hero]))
+        return lengths
+
+    timing = durations(clips)
+    target = director.narration_target(len(shots), cap)
+    for _ in range(2 if expand else 0):
+        lengths = [len(director.spoken_chars(text)) for text in texts]
+        spoken_seconds = sum(clip.duration for clip in clips)
+        if not spoken_seconds or sum(timing) >= cap:
             break
-        safe_minimum = max(minimum.get(s.id, 3), math.ceil(max(len(s.narration_text), len(s.subtitle_text)) / 4 + .5))
-        s.duration_sec -= max(0, min(int(excess), s.duration_sec - safe_minimum))
-    durs = "/".join(str(s.duration_sec) for s in shots)
-    journal.log(db, p.id, 3, "voice",
-                f"先用「{_voice_name(p)}」整段配音，再按真实语速把镜头时长对齐为 {durs} 秒（共 {sum(s.duration_sec for s in shots)} 秒）"
-                + (f"；镜头 {too_long} 口播偏长，建议精简。" if too_long else "，说完不干等、也不用加速。"))
-    touch(p)
-    return {"changed": changed, "too_long": too_long}
+        chars_per_second = sum(lengths) / spoken_seconds
+        # Use the observed speaking rate to budget additional words across the full script.
+        deficit = max(0, MIN_TOTAL - card - sum(timing))
+        suggested = max(target, math.ceil((sum(lengths) + deficit * chars_per_second) / sum(bool(text) for text in texts)))
+        remaining = max(0, int((cap - sum(timing) - 0.4) * chars_per_second))
+        rows = []
+        for i in sorted(range(len(shots)), key=lengths.__getitem__):
+            if (short and i == 0) or not texts[i] or not remaining or lengths[i] >= suggested - 1:
+                continue
+            desired = min(suggested + int(deficit > 0), lengths[i] + remaining, director.NARRATION_LIMIT - 4)
+            if desired <= lengths[i]:
+                continue
+            shot = shots[i]
+            rows.append({"id": shot.id, "分镜顺序": i + 1, "镜头": shot.title, "画面": shot.visual_description_zh,
+                         "原口播": texts[i], "建议字数": desired, "最多字数": desired + 2})
+            remaining -= desired - lengths[i]
+        if not rows:
+            break
+        expansions = await director.expand_narration(brief, rows)
+        limits = {row["id"]: row["最多字数"] for row in rows}
+        revised = texts.copy()
+        for i, sid in enumerate(ids):
+            candidate = expansions.get(sid, "").strip()
+            if sid in limits and director.valid_narration_expansion(texts[i], candidate, brief, limits[sid]):
+                revised[i] = candidate
+        if revised == texts:
+            break
+        updated = await synthesize_voice(pid, provider, revised)
+        updated_timing = durations(updated)
+        if not sum(timing) < sum(updated_timing) <= cap + 1e-6:
+            break
+        reuse_audio = False
+        texts, clips, timing = revised, updated, updated_timing
+
+    if short and hero is not None:
+        timing[hero] += max(0, MIN_TOTAL - card - sum(timing))
+    elif sum(timing) + card < MIN_TOTAL:
+        # Give concise commercial copy natural visual breathing room (up to 5s/shot) instead of forcing filler words.
+        deficit = MIN_TOTAL - card - sum(timing)
+        for i in range(len(timing) - 1, -1, -1):
+            if deficit <= 1e-6:
+                break
+            room = max(0.0, 5.0 - timing[i])
+            add = min(room, deficit)
+            if add > 0:
+                timing[i] = math.ceil((timing[i] + add) * FPS) / FPS
+                deficit -= add
+    total = round(sum(timing), 6) + card
+    if expand and not MIN_TOTAL <= total <= MAX_TOTAL:
+        action = "补充有用的商品细节后重试" if total < MIN_TOTAL else "精简口播后重试"
+        raise HTTPException(422, f"试配后成片约 {total:.1f} 秒，请{action}，使成片达到 15–30 秒")
+
+    db.expire_all()
+    p = get_project(db, pid)
+    current_shots = project_shots(db, p)
+    current_voice = get_tts_provider(p.voice_key, p.voice_style, p.speech_rate)
+    if p.updated_at.replace(tzinfo=None) != version or [s.id for s in current_shots] != ids or current_voice.cache_key != provider.cache_key:
+        raise HTTPException(409, "分镜或配音设置在试配时已更新，请重新配音")
+    expanded, changed = [], []
+    for i, (shot, text, clip, length) in enumerate(zip(current_shots, texts, clips, timing), start=1):
+        if text != original[i - 1]:
+            shot.narration_text = shot.subtitle_text = text
+            expanded.append(i)
+        aligned = length if clip.path or length != shot.duration_sec else None
+        if shot.voice_duration_sec != aligned:
+            shot.voice_duration_sec = aligned
+            changed.append(i)
+        if not text:
+            shot.tts_asset_id, shot.tts_text, shot.tts_words = None, "", []
+    if not reuse_audio:
+        save_voice(db, current_shots, texts, clips, provider)
+    if expanded or changed or not reuse_audio:
+        summary = f"已扩充镜头 {'、'.join(map(str, expanded))} 的口播，" if expanded else ""
+        durs = " / ".join(f"{d:.2f}" for d in timing)
+        journal.log(db, pid, 3, "voice", f"{summary}按「{provider.model}」的实测配音安排画面：{durs} 秒。")
+        touch(p)
+    db.flush()
+    return {"changed": changed, "expanded": expanded, "total_duration": total,
+            "retake": [i for i, shot in enumerate(current_shots, 1) if video_too_short(db, shot)]}
+
+
+async def ensure_voice_timing(db: Session, p: Project, *, for_video: bool = False) -> None:
+    shots = project_shots(db, p)
+    if p.sound_only:
+        if for_video:
+            total = sum(s.duration_sec for s in shots) + (shop.CARD_SECONDS if shop.active_card() else 0)
+            if not MIN_TOTAL <= total <= MAX_TOTAL:
+                raise HTTPException(422, f"当前成片约 {total:.1f} 秒，请将镜头总时长调整到 15–30 秒")
+        return
+    texts = [s.narration_text.strip() for s in shots]
+    provider = get_tts_provider(p.voice_key, p.voice_style, p.speech_rate)
+    aligned = any(s.voice_duration_sec is not None for s in shots)
+    edited = any(s.tts_text and s.tts_text != text for s, text in zip(shots, texts))
+    if (for_video or aligned or edited) and (
+        any(text and s.voice_duration_sec is None for s, text in zip(shots, texts))
+        or any(not text and s.tts_asset_id and s.voice_duration_sec is not None for s, text in zip(shots, texts))
+        or cached_voice(db, shots, texts, voice_tag(provider, texts)) is None
+    ):
+        try:
+            await prepare_voice(db, p, expand=for_video and not aligned)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(502, f"配音准备失败：{str(e)[:300]}") from e
+        shots = project_shots(db, p)
+    if for_video:
+        total = round(sum(s.timeline_duration for s in shots), 6) + (shop.CARD_SECONDS if shop.active_card() else 0)
+        if not MIN_TOTAL <= total <= MAX_TOTAL:
+            raise HTTPException(422, f"当前口播对应成片约 {total:.1f} 秒。请调整口播，使成片达到 15–30 秒")
 
 
 def patch_shot(db: Session, shot: Shot, data: dict) -> Shot:
@@ -482,17 +618,18 @@ def patch_shot(db: Session, shot: Shot, data: dict) -> Shot:
             continue
         if k == "duration_sec":
             v = int(v)
-            if not 3 <= v <= 5:
-                raise HTTPException(422, "单镜时长需在 3–5 秒之间")
+            min_duration = 2 if shot_recipes.allows_short_opening(shot.recipe, shot.order_index, shot.ref_mode) else 3
+            if not min_duration <= v <= max(5, shot.duration_sec):
+                raise HTTPException(422, f"本镜头时长需在 {min_duration}–{max(5, shot.duration_sec)} 秒之间")
         setattr(shot, k, v)
     # Narration and subtitle are unified: keep them strictly identical
     if "narration_text" in data and data["narration_text"] is not None:
         shot.subtitle_text = shot.narration_text
     elif "subtitle_text" in data and data["subtitle_text"] is not None:
         shot.narration_text = shot.subtitle_text
-    lim = director.char_limit(shot.duration_sec)
+    lim = director.NARRATION_LIMIT
     if len(shot.narration_text or "") > lim:
-        raise HTTPException(422, f"口播/字幕超出 {lim} 字（{shot.duration_sec} 秒镜头建议上限），请精简")
+        raise HTTPException(422, f"单幕口播超出 {lim} 字，请精简")
     touch(db.get(Project, shot.project_id))
     return shot
 
@@ -512,13 +649,31 @@ def _next_version(db: Session, shot: Shot, kind: str) -> int:
 
 def _anchors(db: Session, shot: Shot) -> str:
     p = db.get(Project, shot.project_id)
-    return (p.brief.visual_features or "").strip() if p and p.brief else ""
+    if not p or not p.brief:
+        return ""
+    anchors = (p.brief.visual_features or "").strip()
+    if shot.recipe == "fruit_splash":
+        fruit = shot_recipes.fruit_detail(p.brief)
+        if fruit:
+            anchors = "。".join(x for x in (anchors.rstrip("。"), f"落下的果片为{fruit}") if x)
+    return anchors
 
 
-async def regenerate_keyframe(db: Session, shot: Shot, feedback: str, chips: list[str]) -> GenerationTask:
+async def regenerate_keyframe(db: Session, shot: Shot, feedback: str, chips: list[str], *, composition_only: bool = False) -> GenerationTask:
     open_t = _has_open_task(db, shot, "keyframe")
     if open_t:
         return open_t
+    if composition_only:
+        if feedback.strip() or chips:
+            raise HTTPException(422, "简洁重绘仅使用商品原图和基础构图，请单独提交修改意见")
+        ref = abs_path(db.get(MediaAsset, shot.ref_asset_id)) if shot.ref_asset_id else None
+        if not ref or not ref.is_file():
+            raise HTTPException(400, "简洁重绘需要商品原图，请先为该镜头锁定照片")
+        concept = db.get(CreativeBrief, shot.concept_id)
+        return enqueue_keyframe(
+            db, shot, summary="保留商品原图，使用简洁构图重绘",
+            prompt_override=director.compact_product_keyframe_prompt(shot, concept.style_bible or {}, _anchors(db, shot)),
+        )
     summary = ""
     if feedback.strip() or chips:
         concept = db.get(CreativeBrief, shot.concept_id)
@@ -530,7 +685,7 @@ async def regenerate_keyframe(db: Session, shot: Shot, feedback: str, chips: lis
     return enqueue_keyframe(db, shot, feedback=label, summary=summary)
 
 
-def enqueue_keyframe(db: Session, shot: Shot, feedback: str = "", summary: str = "") -> GenerationTask:
+def enqueue_keyframe(db: Session, shot: Shot, feedback: str = "", summary: str = "", *, prompt_override: str | None = None) -> GenerationTask:
     open_t = _has_open_task(db, shot, "keyframe")
     if open_t:
         return open_t  # idempotent
@@ -539,7 +694,7 @@ def enqueue_keyframe(db: Session, shot: Shot, feedback: str = "", summary: str =
         user_feedback_zh=feedback, change_summary_zh=summary,
         project_id=shot.project_id, shot_id=shot.id, task_kind="keyframe",
         version_no=_next_version(db, shot, "keyframe"),
-        prompt_used=director.keyframe_prompt(shot, concept.style_bible or {}, _anchors(db, shot)),
+        prompt_used=prompt_override if prompt_override is not None else director.keyframe_prompt(shot, concept.style_bible or {}, _anchors(db, shot)),
         input_ref_asset_ids=[shot.ref_asset_id] if shot.ref_asset_id else [],
         params={"size": "1080x1920"},
     )
@@ -560,6 +715,11 @@ def enqueue_video(db: Session, shot: Shot, feedback: str = "", summary: str = ""
     p = db.get(Project, shot.project_id)
     profile = model_registry.video_profile(p.video_profile_id, p.video_resolution)
     provider = get_video_provider(profile.id, profile.extra.get("resolution"))
+    generated_seconds = provider.gen_duration(math.ceil(shot.timeline_duration))
+    if generated_seconds < shot.timeline_duration:
+        raise HTTPException(422, f"镜头 {shot.order_index + 1} 的配音超出当前视频模型支持的单镜时长，请精简这幕口播")
+    recipe = shot_recipes.get(shot.recipe)
+    audio_requested = bool(p.use_native_audio and recipe and recipe.sfx_hint and shot_recipes.pack_for(p.brief) == "drink")
     # first/last-frame: a process shot followed by the hero shot ends on the hero keyframe
     last_frame_id = None
     nxt = db.scalar(select(Shot).where(Shot.concept_id == shot.concept_id, Shot.order_index == shot.order_index + 1))
@@ -567,19 +727,22 @@ def enqueue_video(db: Session, shot: Shot, feedback: str = "", summary: str = ""
     # morph the cup in the last second (and the xfade then repeats the same picture).
     if (p.video_last_frame is not False and shot.shot_type == "process" and nxt and nxt.shot_type == "hero" and nxt.keyframe_asset_id
             and shot.ref_mode == "product" and nxt.ref_mode == "product"
+            and not (recipe and recipe.crop)
             and (shot.camera_scale or "").strip() == (nxt.camera_scale or "").strip()):
         last_frame_id = nxt.keyframe_asset_id
     t = GenerationTask(
         project_id=shot.project_id, shot_id=shot.id, task_kind="video",
         version_no=_next_version(db, shot, "video"),
-        prompt_used=director.video_prompt(shot, concept.style_bible or {}, _anchors(db, shot), feedback=feedback),
+        prompt_used=director.video_prompt(shot, concept.style_bible or {}, _anchors(db, shot), feedback=feedback,
+                                         generated_seconds=generated_seconds, generate_audio=audio_requested),
         input_keyframe_asset_id=shot.keyframe_asset_id,
         input_ref_asset_ids=[shot.ref_asset_id] if shot.ref_asset_id else [],
         seed=new_seed(), user_feedback_zh=feedback, change_summary_zh=summary,
         params={
-            "duration": shot.duration_sec, "gen_duration": provider.gen_duration(shot.duration_sec),
+            "duration": shot.timeline_duration, "gen_duration": generated_seconds,
             "profile_id": profile.id, "resolution": profile.extra.get("resolution"),
             "base_prompt": shot.video_prompt, "last_frame_asset_id": last_frame_id, "ratio": "9:16",
+            "audio_requested": audio_requested,
         },
     )
     db.add(t)
@@ -633,10 +796,16 @@ def render_signature(db: Session, p: Project) -> str:
     b = p.brief
     for s in project_shots(db, p):
         v = active_video_asset(db, s)
-        parts.append([v.id if v else s.keyframe_asset_id, s.duration_sec, s.narration_text, s.subtitle_text,
-                      s.overlay_badge_text, s.transition_in, s.keywords, s.shot_type])
-    facts = [b.name, b.price_text, b.promo_text, b.shop_name] if b else []
-    args = [parts, facts, p.bgm_id, get_tts_provider(p.voice_key, p.voice_style, p.speech_rate).cache_key, RENDER_VERSION, OVERLAY_VERSION]
+        part = [v.id if v else s.keyframe_asset_id, s.timeline_duration, s.narration_text, s.subtitle_text,
+                s.overlay_badge_text, s.transition_in, s.keywords, s.shot_type, s.recipe]
+        if not p.sound_only and s.voice_duration_sec is not None:
+            part.append(s.tts_asset_id)
+        parts.append(part)
+    facts = [b.name, b.category, b.price_text, b.promo_text, b.shop_name, b.selling_points] if b else []
+    voice = None if p.sound_only else get_tts_provider(p.voice_key, p.voice_style, p.speech_rate).cache_key
+    args = [parts, facts, p.bgm_id, voice, p.use_native_audio, p.sound_only, RENDER_VERSION, OVERLAY_VERSION]
+    if p.sound_only and b:
+        args.append(b.selling_points)
     if card := shop.active_card():
         args.append(card)
     if p.subtitle_style and p.subtitle_style != "classic":
@@ -672,7 +841,7 @@ def enqueue_render(db: Session, p: Project, kind: str, confirmations: dict | Non
         "shop_card": shop.active_card(),
         "subtitle_style": p.subtitle_style,
         "confirmations": confirmations or {},
-        "shots": [{"id": s.id, "duration": s.duration_sec, "subtitle": s.subtitle_text, "narration": s.narration_text,
+        "shots": [{"id": s.id, "duration": s.timeline_duration, "subtitle": s.subtitle_text, "narration": s.narration_text,
                    "badge": s.overlay_badge_text, "video_task": s.active_video_task_id} for s in shots],
         "facts": {"name": p.brief.name, "price": p.brief.price_text, "promo": p.brief.promo_text},
     })
@@ -708,7 +877,7 @@ def checklist(db: Session, p: Project) -> dict:
     b = p.brief
     shots = project_shots(db, p)
     card_seconds = shop.CARD_SECONDS if shots and shop.active_card() else 0
-    total = sum(s.duration_sec for s in shots) + card_seconds
+    total = round(sum(s.timeline_duration for s in shots), 6) + card_seconds
     items = []
 
     def add(key, label, ok, detail="", blocking=True, manual=False):
@@ -716,9 +885,11 @@ def checklist(db: Session, p: Project) -> dict:
 
     add("facts_locked", "商品事实已锁定", bool(b and b.is_locked), "" if b and b.is_locked else "回到第 1 步确认商品信息")
     add("duration", "总时长 15–30 秒（系统判定）", MIN_TOTAL <= total <= MAX_TOTAL,
-        f"当前 {total} 秒" + ("（含 2 秒门店卡，镜头总时长最多 28 秒）" if card_seconds else ""))
+        f"当前 {total:.2f} 秒" + ("（含 2 秒门店卡，镜头总时长最多 28 秒）" if card_seconds else ""))
     missing = [i + 1 for i, s in enumerate(shots) if not active_video_asset(db, s)]
     add("videos", "所有镜头已生成视频", bool(shots) and not missing, f"镜头 {missing} 未完成" if missing else "")
+    retake = [i + 1 for i, s in enumerate(shots) if video_too_short(db, s)]
+    add("video_length", "画面覆盖完整配音", not retake, f"镜头 {retake} 需重新生成" if retake else "")
     stale = []
     for i, s in enumerate(shots):
         t = db.get(GenerationTask, s.active_video_task_id) if s.active_video_task_id else None
@@ -728,7 +899,11 @@ def checklist(db: Session, p: Project) -> dict:
     fact_problems, extreme, too_long = [], [], []
     for i, s in enumerate(shots):
         seen_fields = []
-        for field in (s.narration_text, s.subtitle_text, s.overlay_badge_text):
+        if p.sound_only:
+            fields = (director.sound_only_badge(b, i - 1, s.overlay_badge_text),) if b and i < len(shots) else ()
+        else:
+            fields = (s.narration_text, s.subtitle_text, s.overlay_badge_text)
+        for field in fields:
             if field and field not in seen_fields:
                 seen_fields.append(field)
         for field in seen_fields:
@@ -736,12 +911,12 @@ def checklist(db: Session, p: Project) -> dict:
                 fact_problems.append(f"镜头{i + 1}：{issue}")
             for w in director.find_extreme_words(field):
                 extreme.append(f"镜头{i + 1}「{w}」")
-        lim = director.char_limit(s.duration_sec)
-        if len(s.narration_text) > lim or len(s.subtitle_text) > lim:
+        lim = director.NARRATION_LIMIT
+        if not p.sound_only and (len(s.narration_text) > lim or len(s.subtitle_text) > lim):
             too_long.append(i + 1)
     add("facts_match", "价格与活动信息与事实锁一致", not fact_problems, "；".join(fact_problems[:4]))
     add("ad_law", "无广告法极限词", not extreme, "、".join(extreme[:6]))
-    add("subtitle_len", "字幕/口播字数符合镜头时长", not too_long, f"镜头 {too_long} 偏长" if too_long else "")
+    add("subtitle_len", "口播字数在编辑上限内", not too_long, f"镜头 {too_long} 超过 {director.NARRATION_LIMIT} 字" if too_long else "")
     crit = []
     for s in shots:
         kt = db.scalar(select(GenerationTask).where(GenerationTask.shot_id == s.id, GenerationTask.task_kind == "keyframe",
@@ -773,9 +948,14 @@ def task_dict(t: GenerationTask, db: Session) -> dict:
     elapsed = None
     if t.started_at and t.finished_at:
         elapsed = round((t.finished_at - t.started_at).total_seconds(), 1)
+    error = t.error_message or ""
+    text_rejected = t.task_kind == "keyframe" and image_text_rejected(error)
     return {
         "id": t.id, "kind": t.task_kind, "version_no": t.version_no, "status": t.status, "provider": t.provider,
-        "model_name": t.model_name, "error": t.error_message, "feedback": t.user_feedback_zh,
+        "model_name": t.model_name, "feedback": t.user_feedback_zh,
+        "error": "方舟未通过首帧提示词的文字审核，请调整画面描述后重绘。" if text_rejected else error,
+        "error_code": IMAGE_TEXT_REJECTION if text_rejected else None,
+        "request_id": image_request_id(error) if text_rejected else None,
         "change_summary": t.change_summary_zh, "prompt_used": t.prompt_used,
         "url": f"/media/{asset.local_path}" if asset else None, "is_mock": bool(asset.is_mock) if asset else None,
         "input_keyframe_asset_id": t.input_keyframe_asset_id, "elapsed_sec": elapsed,
@@ -809,15 +989,19 @@ def production_status(db: Session, p: Project, shots: list[Shot], preview: dict 
     elif auto.get("error"):
         step = auto.get("step") or step
     progress = 100 if ready and not running else min(98, 5 * step + round(20 * keyframes / total + 50 * videos / total))
-    try:
-        estimate = model_registry.estimate_production(count or p.target_shot_count or 4, p.video_profile_id, p.video_resolution)
-    except ValueError:
-        estimate = model_registry.estimate_production(count or p.target_shot_count or 4)
-    remaining = round(((estimate["min_seconds"] + estimate["max_seconds"]) / 2) * (100 - progress) / 100)
     card_seconds = shop.CARD_SECONDS if shop.active_card() else 0
+    try:
+        estimate = model_registry.estimate_production(
+            count or p.target_shot_count or 4, p.video_profile_id, p.video_resolution, end_card_seconds=card_seconds,
+        )
+    except ValueError:
+        estimate = model_registry.estimate_production(count or p.target_shot_count or 4, end_card_seconds=card_seconds)
+    if p.sound_only:
+        estimate["duration"] = templates.SOUND_ONLY_DURATION
+    remaining = round(((estimate["min_seconds"] + estimate["max_seconds"]) / 2) * (100 - progress) / 100)
     return {"status": "running" if running else "done" if ready else "draft", "step": step, "progress": progress,
             "remaining_seconds": remaining, **estimate,
-            "duration": (sum(s.duration_sec for s in shots) + card_seconds) if shots else min(30, estimate["duration"] + card_seconds)}
+            "duration": (round(sum(s.timeline_duration for s in shots), 6) + card_seconds) if shots else estimate["duration"]}
 
 
 def project_summary(db: Session, p: Project) -> dict:
@@ -843,27 +1027,31 @@ def aggregate(db: Session, p: Project) -> dict:
     concept = selected_concept(db, p)
     style = (concept.style_bible if concept else {}) or {}
     tasks = list(db.scalars(select(GenerationTask).where(GenerationTask.project_id == p.id).order_by(GenerationTask.version_no)))
-    tts_key = get_tts_provider(p.voice_key, p.voice_style, p.speech_rate).cache_key
+    provider = None if p.sound_only else get_tts_provider(p.voice_key, p.voice_style, p.speech_rate)
+    tts_tag = voice_tag(provider, [s.narration_text.strip() for s in shots]) if provider else None
     shot_list, t0 = [], 0
     for i, s in enumerate(shots):
         st = [t for t in tasks if t.shot_id == s.id]
         kf_tasks = [t for t in st if t.task_kind == "keyframe"]
         vid_tasks = [t for t in st if t.task_kind == "video"]
         active = next((t for t in vid_tasks if t.id == s.active_video_task_id), None)
-        overlay = ensure_overlay(s, b, i == len(shots) - 1)
+        is_last = i == len(shots) - 1
+        badge = (director.sound_only_badge(b, i, s.overlay_badge_text) if p.sound_only else "") if not is_last else None
+        overlay = ensure_overlay(s, b, is_last, with_subtitle=not p.sound_only, badge=badge)
         kf_asset = db.get(MediaAsset, s.keyframe_asset_id) if s.keyframe_asset_id else None
-        audio = db.get(MediaAsset, s.tts_asset_id) if s.tts_asset_id else None
+        audio = db.get(MediaAsset, s.tts_asset_id) if not p.sound_only and s.tts_asset_id else None
         shot_list.append({
             "id": s.id, "order_index": s.order_index, "shot_type": s.shot_type, "title": s.title,
-            "duration_sec": s.duration_sec, "camera_scale": s.camera_scale, "camera_movement": s.camera_movement,
+            "duration_sec": s.timeline_duration, "voice_timed": s.voice_duration_sec is not None,
+            "camera_scale": s.camera_scale, "camera_movement": s.camera_movement,
             "visual_description_zh": s.visual_description_zh, "director_intent_zh": s.director_intent_zh,
             "photo_elements_zh": s.photo_elements_zh, "ai_elements_zh": s.ai_elements_zh,
             "narration_text": s.narration_text, "subtitle_text": s.subtitle_text, "overlay_badge_text": s.overlay_badge_text,
             "keyframe_prompt": s.keyframe_prompt, "video_prompt": s.video_prompt,
-            "char_limit": director.char_limit(s.duration_sec),
+            "char_limit": director.NARRATION_LIMIT,
             "ref_url": asset_url(db, s.ref_asset_id),
-            "tts_url": asset_url(db, s.tts_asset_id) if s.tts_text == s.narration_text else None,
-            "tts_duration": (db.get(MediaAsset, s.tts_asset_id).duration_sec if s.tts_asset_id and db.get(MediaAsset, s.tts_asset_id) else None),
+            "tts_url": asset_url(db, audio.id) if audio and s.tts_text == s.narration_text.strip() else None,
+            "tts_duration": audio.duration_sec if audio else None,
             "ref_mode": s.ref_mode or "product", "primary_action": s.primary_action, "end_state": s.end_state,
             "transition_in": s.transition_in, "keywords": s.keywords or [],
             "recipe": s.recipe or "",
@@ -876,11 +1064,12 @@ def aggregate(db: Session, p: Project) -> dict:
             "video_versions": [task_dict(t, db) for t in vid_tasks],
             "active_video_task_id": s.active_video_task_id,
             "video_stale": bool(active and active.input_keyframe_asset_id != s.keyframe_asset_id),
-            "tts_stale": bool(s.narration_text) and (s.tts_text != s.narration_text or not audio or not audio.source_provider.startswith(tts_key + "|")),
+            "video_too_short": video_too_short(db, s),
+            "tts_stale": not p.sound_only and bool(s.narration_text.strip()) and (s.tts_text != s.narration_text.strip() or not audio or audio.source_provider != tts_tag),
             "overlay_url": f"/media/overlays/{overlay.name}",
-            "start": t0, "end": t0 + s.duration_sec,
+            "start": t0, "end": round(t0 + s.timeline_duration, 6),
         })
-        t0 += s.duration_sec
+        t0 += s.timeline_duration
 
     def job_dict(kind):
         j = db.scalar(select(ExportJob).where(ExportJob.project_id == p.id, ExportJob.kind == kind).order_by(ExportJob.created_at.desc()))
@@ -901,6 +1090,7 @@ def aggregate(db: Session, p: Project) -> dict:
             "bgm_id": p.bgm_id, "is_demo": p.is_demo, "selected_concept_id": p.selected_concept_id,
             "target_shot_count": int(p.target_shot_count or 4),
             "video_profile_id": p.video_profile_id, "video_resolution": p.video_resolution, "video_last_frame": p.video_last_frame,
+            "use_native_audio": p.use_native_audio, "sound_only": p.sound_only,
             "voice_key": p.voice_key, "template_id": p.template_id,
             "subtitle_style": p.subtitle_style,
             "voice_style": p.voice_style, "speech_rate": p.speech_rate,
@@ -926,7 +1116,8 @@ def aggregate(db: Session, p: Project) -> dict:
         "style_bible": style or None,
         "edit_chips": director.edit_chips(b),
         "shots": shot_list,
-        "total_duration": t0,
+        "total_duration": round(t0, 6),
+        "narration_target": director.narration_target(len(shots), int(MAX_TOTAL) - (shop.CARD_SECONDS if shop.active_card() else 0)) if shots and not p.sound_only else 0,
         "end_card_seconds": shop.CARD_SECONDS if shots and shop.active_card() else 0,
         "preview": preview,
         "preview_stale": bool(shots) and (not preview or preview["signature"] != sig),
@@ -969,7 +1160,7 @@ async def run_autopilot(pid: str):
     try:
         with session_scope() as db:
             p = get_project(db, pid)
-            if not p.brief.name:
+            if not p.brief.name or (product_images(db, p) and not p.brief.visual_features):
                 _set_auto(pid, step=1, message="AI 正在识别商品与需求…")
                 await analyze(db, p, None)
                 db.commit()
@@ -991,8 +1182,11 @@ async def run_autopilot(pid: str):
                 _set_auto(pid, step=3, message="正在拆解分镜…")
                 await generate_storyboard(db, p)
                 db.commit()
-            _set_auto(pid, step=3, message="先配音，按真实语速对齐每个镜头的时长…")
-            await prepare_voice(db, get_project(db, pid))
+            if not p.sound_only:
+                _set_auto(pid, step=3, message="正在补充口播并试配，画面时长由实测配音决定…")
+            # Progress is committed in another session and updates the project's timestamp.
+            db.refresh(p)
+            await ensure_voice_timing(db, p, for_video=True)
             db.commit()
             _set_auto(pid, step=3, message="正在生成分镜首帧图…")
             for s in project_shots(db, get_project(db, pid)):
@@ -1008,11 +1202,12 @@ async def run_autopilot(pid: str):
         _set_auto(pid, step=4, message="正在生成视频镜头（可能需要几分钟）…")
         with session_scope() as db:
             for s in project_shots(db, get_project(db, pid)):
-                if not active_video_asset(db, s):
+                if not active_video_asset(db, s) or video_too_short(db, s):
                     enqueue_video(db, s)
         await _wait_tasks(pid, "video")
         with session_scope() as db:
-            missing = [s.order_index + 1 for s in project_shots(db, get_project(db, pid)) if not active_video_asset(db, s)]
+            missing = [s.order_index + 1 for s in project_shots(db, get_project(db, pid))
+                       if not active_video_asset(db, s) or video_too_short(db, s)]
             if missing:
                 raise RuntimeError(f"镜头 {missing} 视频生成失败，请在第 4 步重试")
         _set_auto(pid, step=5, message="正在合成预览…")

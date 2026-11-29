@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, Clapperboard, Mic, Pause, Play, Sparkles, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, Clapperboard, Mic, Monitor, Pause, Play, Sparkles, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import { useProjectAction } from "../lib/hooks";
@@ -8,7 +8,7 @@ import type { ModelProfile, ProjectSettings, ProjectState } from "../lib/types";
 import { ModelSettingsModal } from "./ModelSettingsModal";
 import { errMsg, inputCls, Spinner, toast } from "./ui";
 
-export function ChoiceMenu({ title, icon: Icon, model, children }: { title: string; icon: LucideIcon; model?: boolean; children: (close: () => void) => ReactNode }) {
+export function ChoiceMenu({ title, label, icon: Icon, model, children }: { title: string; label?: string; icon: LucideIcon; model?: boolean; children: (close: () => void) => ReactNode }) {
   const ref = useRef<HTMLDetailsElement>(null);
   const close = () => {
     if (ref.current) ref.current.open = false;
@@ -29,9 +29,9 @@ export function ChoiceMenu({ title, icon: Icon, model, children }: { title: stri
       onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) close(); }}
       onKeyDown={(e) => { if (e.key === "Escape") { close(); ref.current?.querySelector("summary")?.focus(); } }}
     >
-      <summary className="control-chip">
+      <summary className="control-chip" aria-label={label ? `${label}：${title}` : undefined}>
         <Icon className={`size-4 ${model ? "text-model-star" : "text-secondary"}`} />
-        {title}
+        <span className="min-w-0 grow">{title}</span>
         <ChevronDown className="size-4 text-muted" />
       </summary>
       <div className="control-options">{children(close)}</div>
@@ -39,7 +39,7 @@ export function ChoiceMenu({ title, icon: Icon, model, children }: { title: stri
   );
 }
 
-export type VideoChoice = { profileId: string; resolution: string; display: string };
+export type VideoChoice = { profileId: string; resolution: string; name: string };
 
 export function useVideoChoices() {
   return useQuery({
@@ -47,19 +47,22 @@ export function useVideoChoices() {
     queryFn: api.models,
     select: (registry) => {
       const choices = registry.slots.video
+        .filter((p) => !p.is_mock)
         .filter((p) => p.id !== "preset_ark_seedance_25_flash"
           || !registry.slots.video.some((item) => item.id === "preset_plan_seedance_25_flash" && item.has_api_key))
         .flatMap((p) => (p.video_options ?? []).map((option) => ({
           ...option,
           profileId: p.id,
-          display: `${p.display_name ?? p.model} · ${option.resolution.toUpperCase()}`,
-          available: p.has_api_key || p.is_mock,
+          name: p.display_name ?? p.model,
+          available: p.has_api_key,
           hasLastFrame: p.extra.supports_last_frame === true,
-          active: p.id === registry.active.video && (!p.extra.resolution || p.extra.resolution === option.resolution),
+          preferred: (typeof p.extra.resolution === "string" ? p.extra.resolution.toLowerCase() : p.video_options?.[0]?.resolution) === option.resolution,
+          active: p.id === registry.active.video,
         })));
-      const active = choices.find((c) => c.active && c.available && !c.profileId.startsWith("preset_ark_seedance_"))
+      const active = choices.find((c) => c.active && c.preferred && c.available && !c.profileId.startsWith("preset_ark_seedance_"))
         ?? choices.find((c) => c.available && !c.profileId.startsWith("preset_ark_seedance_"))
-        ?? choices.find((c) => c.active && c.available);
+        ?? choices.find((c) => c.active && c.preferred && c.available)
+        ?? choices.find((c) => c.available);
       return { active, choices };
     },
   });
@@ -72,42 +75,68 @@ export function VideoMenu({ current, choose, openSettings, lastFrame }: {
   lastFrame?: { enabled: boolean; change: (enabled: boolean) => void };
 }) {
   const { data } = useVideoChoices();
+  const choices = data?.choices ?? [];
+  const models = new Map<string, (typeof choices)[number]>();
+  for (const choice of choices) {
+    if (!models.has(choice.profileId) || choice.preferred) models.set(choice.profileId, choice);
+  }
+  const resolutions = choices.filter((choice) => choice.profileId === current?.profileId);
+
   return (
-    <ChoiceMenu title={current?.display ?? "视频模型"} icon={Sparkles} model>
-      {(close) => (
-        <>
-          <p className="menu-label">视频模型 · 分辨率</p>
-          {data?.choices.map((option) => {
-            const active = current?.profileId === option.profileId && current.resolution === option.resolution;
-            return (
-              <button key={`${option.profileId}:${option.resolution}`} type="button" className="menu-option" aria-pressed={active} disabled={!option.available} onClick={() => { choose(option); close(); }}>
-                <span className="min-w-0"><b>{option.display}</b><small>{option.description}{!option.available && " · 未配置"}</small></span>
-                <span className="menu-time">约 {timeRange(...option.seconds)}/镜</span>
-              </button>
-            );
-          })}
+    <>
+      <ChoiceMenu title={current?.name ?? "选择视频模型"} label="视频模型" icon={Sparkles} model>
+        {(close) => <>
+          <p className="menu-label">视频模型</p>
+          {[...models.values()].map((option) => (
+            <button key={option.profileId} type="button" className="menu-option" aria-pressed={current?.profileId === option.profileId} disabled={!option.available} onClick={() => {
+              const matching = choices.find((item) => item.profileId === option.profileId && item.resolution === current?.resolution);
+              choose(matching ?? option);
+              close();
+            }}>
+              <span className="min-w-0"><b>{option.name}</b>{!option.available && <small>未配置</small>}</span>
+            </button>
+          ))}
+          <button type="button" className="menu-footer" onClick={() => { close(); openSettings(); }}>全部模型设置</button>
+        </>}
+      </ChoiceMenu>
+      <ChoiceMenu title={current?.resolution ? current.resolution.toUpperCase() : "选择分辨率"} label="分辨率" icon={Monitor}>
+        {(close) => <>
+          <p className="menu-label">分辨率</p>
+          {resolutions.map((option) => (
+            <button key={option.resolution} type="button" className="menu-option" aria-pressed={current?.resolution === option.resolution} disabled={!option.available} onClick={() => { choose(option); close(); }}>
+              <span className="min-w-0"><b>{option.resolution.toUpperCase()}</b><small>{option.description}</small></span>
+              <span className="menu-time">约 {timeRange(...option.seconds)}/镜</span>
+            </button>
+          ))}
+          {!resolutions.length && <p className="menu-label">请选择视频模型</p>}
           {lastFrame && <label className="my-2 flex items-center gap-2 border-t border-border-warm px-2 pt-2 text-sm">
             <input className="accent-coffee" type="checkbox" checked={lastFrame.enabled} onChange={(e) => lastFrame.change(e.target.checked)} />支持时使用首尾帧衔接
           </label>}
-          <button className="menu-footer" onClick={() => { close(); openSettings(); }}>全部模型设置</button>
-        </>
-      )}
-    </ChoiceMenu>
+        </>}
+      </ChoiceMenu>
+    </>
   );
 }
 
-export function ShotCountMenu({ count, choose, duration }: { count: number; choose: (count: number) => void; duration: number }) {
+export function ShotCountMenu({ count, choose, duration, durations }: {
+  count: number;
+  choose: (count: number) => void;
+  duration?: number;
+  durations?: Record<number, number>;
+}) {
+  const currentDuration = duration ?? durations?.[count];
   return (
-    <ChoiceMenu title={`${count} 镜 · 约 ${duration} 秒`} icon={Clapperboard}>
+    <ChoiceMenu title={`${count} 镜${currentDuration === undefined ? "" : ` · 约 ${currentDuration} 秒`}`} icon={Clapperboard}>
       {(close) => (
         <>
           <p className="menu-label">镜头数</p>
           <div className="grid grid-cols-3 gap-1.5 p-1 sm:grid-cols-6">
-            {[3, 4, 5, 6, 7, 8].map((n) => (
-              <button key={n} className="menu-segment" aria-pressed={n === count} onClick={() => { choose(n); close(); }}>
-                <b>{n} 镜</b><small>{Math.min(30, n * 5)} 秒</small>
-              </button>
-            ))}
+            {[3, 4, 5, 6, 7, 8].map((n) => {
+              const seconds = n === count ? currentDuration : durations?.[n];
+              return <button key={n} type="button" className="menu-segment" aria-pressed={n === count} onClick={() => { choose(n); close(); }}>
+                <b>{n} 镜</b>{seconds !== undefined && <small>{seconds} 秒</small>}
+              </button>;
+            })}
           </div>
         </>
       )}
@@ -229,8 +258,9 @@ export function ProjectVideoMenu({ data }: { data: ProjectState }) {
   const { project } = data;
   const change = useProjectAction(project.id, (settings: Partial<ProjectSettings>) => api.patchProject(project.id, settings));
   const current = query.data?.choices.find((item) => item.profileId === (project.video_profile_id ?? data.providers.video.profile_id)
-    && (project.video_resolution ? item.resolution === project.video_resolution : item.active || item.display === project.production.model));
-  const fallback = { profileId: data.providers.video.profile_id ?? "", display: project.production.model, resolution: project.video_resolution ?? "" };
+    && (project.video_resolution ? item.resolution === project.video_resolution.toLowerCase() : item.preferred));
+  const fallback = data.providers.video.is_mock ? undefined
+    : { profileId: data.providers.video.profile_id ?? "", name: data.providers.video.model, resolution: project.video_resolution ?? "" };
   return <><VideoMenu current={current ?? fallback}
     choose={(choice) => change.mutate({ video_profile_id: choice.profileId, video_resolution: choice.resolution })}
     openSettings={() => setOpen(true)}

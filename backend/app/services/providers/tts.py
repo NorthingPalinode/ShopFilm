@@ -137,7 +137,7 @@ class PlanTTS(TTSProvider):
         self.voice = profile.voice or "zh_female_vv_uranus_bigtts"
         self.style = (extra.get("style") or DEFAULT_STYLE).strip()
         self.speech_rate = int(extra.get("speech_rate") or 0)
-        self.cache_key = f"plan:{self.voice}:{self.speech_rate}:{short_hash(self.style)}"
+        self.cache_key = f"plan:{self.voice}:{self.speech_rate}:{short_hash(self.style)}:c2"
 
     async def synth_tokens(self, text, raw_path):
         key = resolve_api_key(self.profile)
@@ -300,6 +300,47 @@ def _line_spans(lines: list[str], tokens: list[Token]) -> list[tuple[float, floa
     return spans  # type: ignore[return-value]
 
 
+def _speech_end(src: Path, total: float) -> float:
+    """Detect where audible speech actually ends in `src` (guards against provider tail timestamps ending early)."""
+    try:
+        out = run_ffmpeg(["-loglevel", "info", "-i", str(src), "-af", "silencedetect=noise=-42dB:d=0.12", "-f", "null", "-"])
+    except Exception:  # noqa: BLE001
+        return total
+    starts = [float(m) for m in re.findall(r"silence_start:\s*([\d.]+)", out)]
+    ends = [float(m) for m in re.findall(r"silence_end:\s*([\d.]+)", out)]
+    if not starts:
+        return total
+    # Only trust a silence region that reaches the very end of the file (trailing silence).
+    if len(starts) > len(ends) or (ends and abs(ends[-1] - total) <= 0.15):
+        return max(0.0, min(total, starts[-1]))
+    return total
+
+
+def _expand_compressed_tail(toks: list[Token], actual_end: float) -> list[Token]:
+    """Doubao seed-tts-2.0 sometimes emits dummy 60ms timestamps for the final 2-3 words of an utterance.
+
+    When audible speech continues well past the last token's reported end, stretch that trailing compressed
+    run across the real remaining duration so ASS karaoke subtitles stay aligned with the voice.
+    """
+    if not toks or actual_end <= toks[-1].end + 0.12:
+        return toks
+    # Walk backwards over the trailing run of suspiciously short (<= 80ms) tokens.
+    j = len(toks) - 1
+    while j > 0 and (toks[j].end - toks[j].start) <= 0.085:
+        j -= 1
+    if (toks[j].end - toks[j].start) > 0.085 and j < len(toks) - 1:
+        j += 1
+    anchor = toks[j].start
+    span = actual_end - anchor
+    count = len(toks) - j
+    if count <= 0 or span <= 0:
+        return toks
+    out = list(toks[:j])
+    for m, t in enumerate(toks[j:]):
+        out.append(Token(t.text, anchor + span * m / count, anchor + span * (m + 1) / count))
+    return out
+
+
 def _cut(src: Path, dst: Path, start: float, end: float) -> None:
     dur = max(0.2, end - start)
     run_ffmpeg([
@@ -332,16 +373,25 @@ async def synth_script(provider: TTSProvider, lines: list[str], base: Path) -> l
             if spans:
                 full = await asyncio.to_thread(_polish, raw, base.with_suffix(".full.m4a"))
                 total = probe(full).get("duration") or (tokens[-1].end + 0.3)
+                actual_end = await asyncio.to_thread(_speech_end, full, total)
                 for k, i in enumerate(idx):
                     s0, e0, toks = spans[k]
+                    is_last = k + 1 == len(spans)
                     prev_end = spans[k - 1][1] if k > 0 else 0.0
-                    next_start = spans[k + 1][0] if k + 1 < len(spans) else total
+                    next_start = spans[k + 1][0] if not is_last else total
                     start = max((prev_end + s0) / 2 if k > 0 else 0.0, s0 - 0.06)
-                    end = min((e0 + next_start) / 2 if k + 1 < len(spans) else total, e0 + 0.25)
+                    if is_last:
+                        # Never trust a truncated tail timestamp on the final line: keep all audible speech + tail.
+                        end = min(total, max(e0 + 0.25, actual_end + 0.22))
+                        toks = _expand_compressed_tail(toks, min(end, actual_end))
+                    else:
+                        gap_mid = (e0 + next_start) / 2
+                        # Give compressed line-end tokens breathing room up to midpoint (capped before next line starts).
+                        end = min(max(e0 + 0.05, next_start - 0.06), max(min(gap_mid, e0 + 0.45), e0 + 0.25))
                     clip = base.parent / f"{base.name}_{i}.m4a"
                     await asyncio.to_thread(_cut, full, clip, start, end)
                     words = [[t.text, round(t.start - start, 3), round(t.end - start, 3)] for t in toks]
-                    out[i] = ScriptClip(clip, round(end - start, 3), words)
+                    out[i] = ScriptClip(clip, probe(clip).get("duration") or round(end - start, 3), words)
                 archive_media("audio", full, meta={"provider": provider.name, "model": provider.model,
                                                    "voice": provider.voice, "text": full_text}, tag=base.stem)
                 raw.unlink(missing_ok=True)

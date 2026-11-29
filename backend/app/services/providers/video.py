@@ -32,7 +32,8 @@ class VideoProvider:
     is_mock = False
     model = ""
 
-    async def submit(self, prompt: str, first_frame: Path, last_frame: Path | None, duration: int, seed: int | None) -> str:
+    async def submit(self, prompt: str, first_frame: Path, last_frame: Path | None, duration: int, seed: int | None,
+                     *, generate_audio: bool = False) -> str:
         raise NotImplementedError
 
     async def poll(self, external_id: str) -> PollResult:
@@ -43,7 +44,7 @@ class VideoProvider:
 
     def gen_duration(self, wanted: int) -> int:
         """Duration actually requested from the model (render step trims to `wanted`)."""
-        return 5
+        return max(5, wanted)
 
 
 # ------------------------------------------------------------------ mock
@@ -82,12 +83,16 @@ class MockVideo(VideoProvider):
     is_mock = True
     model = "mock-ffmpeg-kenburns"
 
-    async def submit(self, prompt, first_frame, last_frame, duration, seed):
+    async def submit(self, prompt, first_frame, last_frame, duration, seed, *, generate_audio=False):
         MOCK_DIR.mkdir(parents=True, exist_ok=True)
         jid = uuid.uuid4().hex[:12]
-        job = {"first_frame": str(first_frame), "duration": duration, "motion": seed or 0, "created": time.time()}
+        job = {"first_frame": str(first_frame), "duration": duration, "motion": seed or 0, "created": time.time(),
+               "audio_requested": generate_audio}
         (MOCK_DIR / f"{jid}.json").write_text(json.dumps(job), encoding="utf-8")
-        return f"mock-{jid}"
+        external_id = f"mock-{jid}"
+        archive_video_submission({"provider": self.name, "model": self.model, "external_task_id": external_id,
+                                  "audio_requested": generate_audio, "duration": duration}, tag=external_id)
+        return external_id
 
     async def poll(self, external_id):
         jid = external_id.removeprefix("mock-")
@@ -143,7 +148,7 @@ class ArkSeedanceVideo(VideoProvider):
             return max(4, min(12, wanted))
         return max(2, min(12, wanted)) if self.int_duration else (5 if wanted <= 5 else 10)
 
-    async def submit(self, prompt, first_frame, last_frame, duration, seed):
+    async def submit(self, prompt, first_frame, last_frame, duration, seed, *, generate_audio=False):
         if not self.model:
             raise RuntimeError(f"视频模型「{self.profile.label}」未配置 Model ID")
         base = self.profile.base_url.rstrip("/")
@@ -164,7 +169,7 @@ class ArkSeedanceVideo(VideoProvider):
                 "duration": duration,
                 "resolution": self.resolution,
                 "watermark": False,
-                "generate_audio": False,
+                "generate_audio": generate_audio,
             }
             if seed is not None:
                 payload["seed"] = seed
@@ -213,6 +218,8 @@ class ArkSeedanceVideo(VideoProvider):
                 "last_frame": str(last_frame) if last_frame else None,
                 "duration": duration,
                 "seed": seed,
+                "audio_requested": generate_audio,
+                "generate_audio_sent": payload.get("generate_audio"),
             },
             tag=ext_id,
         )
@@ -295,7 +302,7 @@ class MiniMaxVideo(VideoProvider):
         except Exception:  # noqa: BLE001
             return r.text[:300]
 
-    async def submit(self, prompt, first_frame, last_frame, duration, seed):
+    async def submit(self, prompt, first_frame, last_frame, duration, seed, *, generate_audio=False):
         content: list[dict] = [
             {"type": "text", "text": prompt[:7000]},
             {"type": "image_url", "image_url": {"url": image_data_url(first_frame, 1920)}, "role": "first_frame"},
@@ -308,7 +315,7 @@ class MiniMaxVideo(VideoProvider):
             "resolution": self.resolution,
             "duration": int(duration),
             "ratio": "9:16",          # ignored for image-to-video (follows the 9:16 keyframe), kept explicit
-            "generate_audio": False,  # we mix our own voice-over and BGM
+            "generate_audio": generate_audio,
             "response_format": "flat",
         }
         url = f"{self._base()}/v2/video_generation"
@@ -334,6 +341,8 @@ class MiniMaxVideo(VideoProvider):
                 "external_task_id": ext_id, "prompt": prompt, "first_frame": str(first_frame),
                 "last_frame": str(last_frame) if last_frame else None, "duration": duration,
                 "resolution": self.resolution,
+                "audio_requested": generate_audio,
+                "generate_audio_sent": payload["generate_audio"],
             },
             tag=ext_id,
         )

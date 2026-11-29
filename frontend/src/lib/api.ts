@@ -10,6 +10,7 @@ import type {
   ProjectSummary,
   ProductionEstimate,
   FilmTemplate,
+  ShotRecipeItem,
   ShopProfile,
   ProviderInfo,
   VoiceState,
@@ -48,6 +49,7 @@ export const api = {
     return req<ProductionEstimate>("GET", `/api/system/estimate?${query}`);
   },
   templates: () => req<FilmTemplate[]>("GET", "/api/templates"),
+  recipes: () => req<ShotRecipeItem[]>("GET", "/api/recipes"),
   shop: () => req<ShopProfile>("GET", "/api/shop"),
   saveShop: (profile: Omit<ShopProfile, "logo_url" | "qr_url">) => req<ShopProfile>("PUT", "/api/shop", profile),
   uploadShop: (kind: "logo" | "qr", file: File) => {
@@ -86,7 +88,15 @@ export const api = {
   bgm: () => req<Bgm[]>("GET", "/api/bgm"),
 
   listProjects: () => req<ProjectSummary[]>("GET", "/api/projects"),
-  createProject: (settings: Partial<ProjectSettings> & { title?: string; raw_prompt?: string } = {}) =>
+  createProject: (settings: Partial<ProjectSettings> & {
+    title?: string;
+    raw_prompt?: string;
+    product_name?: string;
+    category?: string;
+    price_text?: string;
+    promo_text?: string;
+    selling_points?: string[];
+  } = {}) =>
     req<{ id: string }>("POST", "/api/projects", settings),
   createDemo: () => req<{ id: string }>("POST", "/api/projects/demo"),
   getProject: (id: string) => req<ProjectState>("GET", P(id)),
@@ -116,9 +126,10 @@ export const api = {
   patchShot: (sid: string, body: Record<string, unknown>) => req<{ ok: boolean; overlay_url: string }>("PATCH", `/api/shots/${sid}`, body),
   genKeyframes: (id: string, onlyMissing = true) =>
     req<ProjectState>("POST", `${P(id)}/keyframes/generate-all?only_missing=${onlyMissing}`),
-  regenKeyframe: (sid: string, feedback = "", chips: string[] = []) =>
-    req<{ task_id: string }>("POST", `/api/shots/${sid}/keyframe/regenerate`, { feedback, chips }),
-  prepareVoice: (id: string) => req<ProjectState & { voice: { changed: number[]; too_long: number[] } }>("POST", `${P(id)}/voice/prepare`),
+  regenKeyframe: (sid: string, feedback = "", chips: string[] = [], compositionOnly = false) =>
+    req<{ task_id: string }>("POST", `/api/shots/${sid}/keyframe/regenerate`, { feedback, chips, composition_only: compositionOnly }),
+  prepareVoice: (id: string, expand = false) =>
+    req<ProjectState & { voice: { expanded: number[]; retake: number[]; total_duration: number } }>("POST", `${P(id)}/voice/prepare?expand=${expand}`),
   chooseKeyframe: (sid: string, asset_id: string) => req<{ ok: boolean }>("POST", `/api/shots/${sid}/keyframe/choose`, { asset_id }),
   approveKeyframe: (sid: string, approved = true) => req<{ ok: boolean }>("POST", `/api/shots/${sid}/keyframe/approve?approved=${approved}`),
 

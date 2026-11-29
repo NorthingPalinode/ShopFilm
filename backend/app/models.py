@@ -35,6 +35,8 @@ class Project(Base):
     video_profile_id: Mapped[str | None] = mapped_column(String, nullable=True)
     video_resolution: Mapped[str | None] = mapped_column(String, nullable=True)
     video_last_frame: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    use_native_audio: Mapped[bool] = mapped_column(Boolean, default=True)
+    sound_only: Mapped[bool] = mapped_column(Boolean, default=False)
     voice_key: Mapped[str | None] = mapped_column(String, nullable=True)
     voice_style: Mapped[str | None] = mapped_column(Text, nullable=True)
     speech_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -118,6 +120,7 @@ class Shot(Base):
     shot_type: Mapped[str] = mapped_column(String, default="process")  # process | hero | outro
     title: Mapped[str] = mapped_column(String, default="")
     duration_sec: Mapped[int] = mapped_column(Integer, default=5)
+    voice_duration_sec: Mapped[float | None] = mapped_column(Float, nullable=True)
     camera_scale: Mapped[str] = mapped_column(String, default="")
     camera_movement: Mapped[str] = mapped_column(String, default="")
     visual_description_zh: Mapped[str] = mapped_column(Text, default="")
@@ -143,6 +146,10 @@ class Shot(Base):
     ref_mode: Mapped[str] = mapped_column(String, default="product")  # product | none
     primary_action: Mapped[str] = mapped_column(Text, default="")
     end_state: Mapped[str] = mapped_column(Text, default="")
+
+    @property
+    def timeline_duration(self) -> float:
+        return self.voice_duration_sec if self.voice_duration_sec is not None else self.duration_sec
 
 
 class GenerationTask(Base):

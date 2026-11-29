@@ -16,21 +16,58 @@ from sqlalchemy import select
 
 from ..config import STORAGE_DIR, settings
 from ..db import session_scope
-from ..models import CreativeBrief, ExportJob, GenerationTask, MediaAsset, Project, Shot, now
-from . import director, journal, shop, video_qc
+from ..models import CreativeBrief, ExportJob, GenerationTask, MediaAsset, Project, Shot, new_id, now
+from . import director, journal, shop, shot_recipes, video_qc
 from .archive import archive_media
 from .media import abs_path, register_asset, short_hash
 from .overlay import ensure_overlay, overlay_has_content
 from .providers import get_image_provider, get_tts_provider, get_video_provider
-from .providers.tts import synth_script
+from .providers.tts import ScriptClip, TTSProvider, synth_script
 from .critic import critique_keyframes
-from .render import Segment, render
+from .render import FPS, Segment, render
 
 log = logging.getLogger("shopfilm.worker")
 
 
 def keyframe_hash(shot: Shot, style: dict) -> str:
     return short_hash(shot.keyframe_prompt, shot.visual_description_zh, shot.camera_scale, shot.ref_asset_id, style)
+
+
+def voice_tag(provider: TTSProvider, texts: list[str]) -> str:
+    return f"{provider.cache_key}|{short_hash(texts, provider.cache_key)}"
+
+
+def cached_voice(db, shots: list[Shot], texts: list[str], tag: str) -> list[ScriptClip] | None:
+    clips = []
+    for shot, text in zip(shots, texts):
+        if not text:
+            clips.append(ScriptClip(None))
+            continue
+        asset = db.get(MediaAsset, shot.tts_asset_id) if shot.tts_asset_id else None
+        path = abs_path(asset)
+        if not (asset and asset.duration_sec and shot.tts_text == text and asset.source_provider == tag
+                and path and path.is_file()):
+            return None
+        clips.append(ScriptClip(path, asset.duration_sec, shot.tts_words or []))
+    return clips
+
+
+async def synthesize_voice(project_id: str, provider: TTSProvider, texts: list[str]) -> list[ScriptClip]:
+    # Isolate concurrent synthesis attempts. Only publish clips for the accepted script.
+    clips = await synth_script(provider, texts, STORAGE_DIR / "audio" / f"{project_id}_{new_id()}")
+    if any(text and (not clip.path or clip.duration <= 0) for text, clip in zip(texts, clips)):
+        raise RuntimeError("配音音频缺失或无法读取时长")
+    return clips
+
+
+def save_voice(db, shots: list[Shot], texts: list[str], clips: list[ScriptClip], provider: TTSProvider):
+    tag = voice_tag(provider, texts)
+    for shot, text, clip in zip(shots, texts, clips):
+        if not text or not clip.path:
+            shot.tts_asset_id, shot.tts_text, shot.tts_words = None, "", []
+            continue
+        asset = register_asset(db, shot.project_id, "tts_audio", clip.path, tag, provider.is_mock, clip.duration)
+        shot.tts_asset_id, shot.tts_text, shot.tts_words = asset.id, text, clip.words
 
 
 class Worker:
@@ -122,7 +159,7 @@ class Worker:
             n = max(1, int((t.params or {}).get("candidates", settings.keyframe_candidates)))
             outs = [STORAGE_DIR / "keyframes" / f"{shot.id}_v{t.version_no}_c{k}.png" for k in range(n)]
             source_hash = keyframe_hash(shot, style)
-            shot_snapshot = Shot(title=shot.title, visual_description_zh=shot.visual_description_zh)
+            shot_snapshot = Shot(title=shot.title, recipe=shot.recipe, visual_description_zh=shot.visual_description_zh)
             proj = db.get(Project, t.project_id)
             anchors = (proj.brief.visual_features or "") if proj and proj.brief else ""
         # best-of-N: candidates in parallel, then the vision critic picks one against the product photo
@@ -170,7 +207,7 @@ class Worker:
         if not first or not first.exists():
             raise RuntimeError("首帧图不存在，请先生成首帧")
         if not ext_id:
-            ext_id = await provider.submit(prompt, first, last, gen_dur, seed)
+            ext_id = await provider.submit(prompt, first, last, gen_dur, seed, generate_audio=bool(params.get("audio_requested")))
             with session_scope() as db:
                 db.get(GenerationTask, task_id).external_task_id = ext_id
         interval = 1.0 if provider.is_mock else settings.video_poll_interval_sec
@@ -209,7 +246,8 @@ class Worker:
                 qc_ctx = (
                     abs_path(ref) if ref else None,
                     Shot(title=shot.title, recipe=shot.recipe, camera_movement=shot.camera_movement,
-                         primary_action=shot.primary_action, visual_description_zh=shot.visual_description_zh),
+                         primary_action=shot.primary_action, visual_description_zh=shot.visual_description_zh,
+                         ref_mode=shot.ref_mode),
                     (proj.brief.visual_features or "") if proj.brief else "",
                     shot.order_index,
                 )
@@ -239,34 +277,29 @@ class Worker:
         """Whole-script narration: one synthesis for all shots, cut per shot by word timestamps."""
         with session_scope() as db:
             project = db.get(Project, project_id)
+            if project.sound_only:
+                return
             provider = get_tts_provider(project.voice_key, project.voice_style, project.speech_rate)
             shots = [db.get(Shot, sid) for sid in shot_ids]
             texts = [(s.narration_text or "").strip() for s in shots]
-            sig = short_hash(texts, provider.cache_key)
-            tag = f"{provider.cache_key}|{sig}"
-            fresh = True
-            for s, text in zip(shots, texts):
-                if not text:
-                    continue
-                a = db.get(MediaAsset, s.tts_asset_id) if s.tts_asset_id else None
-                if not (a and s.tts_text == text and a.source_provider == tag and abs_path(a).exists()):
-                    fresh = False
-            if fresh:
-                for s, text in zip(shots, texts):
-                    if not text:
-                        s.tts_asset_id, s.tts_text, s.tts_words = None, "", []
+            if cached_voice(db, shots, texts, voice_tag(provider, texts)) is not None:
                 return
-        clips = await synth_script(provider, texts, STORAGE_DIR / "audio" / f"{project_id}_{sig}")
+        clips = await synthesize_voice(project_id, provider, texts)
         with session_scope() as db:
-            for sid, text, clip in zip(shot_ids, texts, clips):
-                shot = db.get(Shot, sid)
-                if not text or not clip.path:
-                    shot.tts_asset_id, shot.tts_text, shot.tts_words = None, "", []
-                    continue
-                asset = register_asset(db, project_id, "tts_audio", clip.path, tag, provider.is_mock, clip.duration or None)
-                shot.tts_asset_id, shot.tts_text, shot.tts_words = asset.id, text, clip.words
+            shots = [db.get(Shot, sid) for sid in shot_ids]
+            project = db.get(Project, project_id)
+            if project.sound_only:
+                raise RuntimeError("项目已切换到纯音效版，请重新合成")
+            current = get_tts_provider(project.voice_key, project.voice_style, project.speech_rate)
+            if (current.cache_key != provider.cache_key or any(
+                not shot or (shot.narration_text or "").strip() != text for shot, text in zip(shots, texts)
+            )):
+                raise RuntimeError("口播或配音设置已更新，请重新合成预览")
+            save_voice(db, shots, texts, clips, provider)
 
     async def _run_job(self, job_id: str):
+        from .ops import render_signature
+
         self._running.add(job_id)
         try:
             async with self.render_sem:
@@ -274,6 +307,8 @@ class Worker:
                     job = db.get(ExportJob, job_id)
                     job.status = "rendering"
                     project = db.get(Project, job.project_id)
+                    if render_signature(db, project) != job.signature:
+                        raise RuntimeError("项目已更新，请重新合成")
                     shot_ids = [s.id for s in db.scalars(
                         select(Shot).where(Shot.concept_id == project.selected_concept_id).order_by(Shot.order_index)
                     )]
@@ -281,6 +316,8 @@ class Worker:
                 with session_scope() as db:
                     job = db.get(ExportJob, job_id)
                     project = db.get(Project, job.project_id)
+                    if render_signature(db, project) != job.signature:
+                        raise RuntimeError("项目已更新，请重新合成")
                     segments = build_segments(db, project, job.kind)
                     saved = job.config_snapshot or {}
                     kind, bgm = job.kind, saved.get("bgm_id", project.bgm_id)
@@ -316,10 +353,11 @@ class Worker:
                     job.status, job.output_asset_id, job.duration_sec = "succeeded", asset.id, result.duration
                     job.warnings, job.finished_at = result.warnings, now()
                     if kind == "export":
+                        project = db.get(Project, job.project_id)
+                        audio_note = "卖点贴片、音效和背景音乐" if project.sound_only else "动态字幕和配音，背景音乐自动让位"
                         journal.log(db, job.project_id, 5, "export",
-                                    f"导出 {result.duration:.1f} 秒 1080×1920 成片：转场叠化、逐字动态字幕、配音时 BGM 自动让位、响度 -14 LUFS。")
-                    if kind == "export":
-                        db.get(Project, job.project_id).stage = "exported"
+                                    f"导出 {result.duration:.1f} 秒 1080×1920 成片，包含{audio_note}，目标响度 -14 LUFS。")
+                        project.stage = "exported"
         except Exception as e:  # noqa: BLE001
             log.exception("job %s failed", job_id)
             with session_scope() as db:
@@ -339,6 +377,12 @@ def active_video_asset(db, shot: Shot) -> MediaAsset | None:
     return db.get(MediaAsset, t.result_asset_id)
 
 
+def video_too_short(db, shot: Shot) -> bool:
+    video = active_video_asset(db, shot)
+    return bool(shot.voice_duration_sec is not None and video and video.duration_sec
+                and video.duration_sec + 1 / FPS < shot.timeline_duration)
+
+
 DEFAULT_TRANSITION = {"process": "fade", "hero": "zoomin", "outro": "fade"}
 
 
@@ -355,30 +399,51 @@ def shot_keywords(shot: Shot, brief) -> list[str]:
 def build_segments(db, project: Project, kind: str) -> list[Segment]:
     shots = db.scalars(select(Shot).where(Shot.concept_id == project.selected_concept_id).order_by(Shot.order_index)).all()
     brief = project.brief
+    drink = shot_recipes.pack_for(brief) == "drink"
     segs = []
     for i, s in enumerate(shots):
         video = active_video_asset(db, s)
         kf = db.get(MediaAsset, s.keyframe_asset_id) if s.keyframe_asset_id else None
+        if video_too_short(db, s):
+            if kind == "export":
+                raise ValueError(f"镜头 {i + 1} 的视频短于配音，请重新生成")
+            video = None  # preview the new timing with the keyframe until the shot is regenerated
         if kind == "export" and not video:
             raise ValueError(f"镜头 {i + 1} 还没有可用视频")
         src_asset = video or kf
-        tts = db.get(MediaAsset, s.tts_asset_id) if s.tts_asset_id else None
+        tts = db.get(MediaAsset, s.tts_asset_id) if not project.sound_only and s.tts_asset_id and s.narration_text.strip() == s.tts_text else None
         is_last = i == len(shots) - 1
+        if project.sound_only:
+            badge = director.sound_only_badge(brief, i, s.overlay_badge_text) if not is_last else None
+        else:
+            # In voiced mode, keep shots clean without floating corner pills (subtitles + outro card carry the copy)
+            badge = "" if not is_last else None
+        recipe_sfx = shot_recipes.RECIPE_SFX.get(s.recipe) if drink else None
+        native = False
+        if recipe_sfx and project.use_native_audio and video and not video.is_mock:
+            task = db.get(GenerationTask, s.active_video_task_id)
+            native = bool((task.params or {}).get("audio_requested"))
+        slow_factor = 1.22 if (s.recipe == "pour_layer" and video and (video.duration_sec or 0) >= 4.0) else 1.0
+        has_overlay = bool(badge) or is_last or s.shot_type == "outro"
         segs.append(Segment(
             shot_id=s.id,
-            duration=float(s.duration_sec),
+            duration=s.timeline_duration,
             source=abs_path(src_asset),
             source_key=src_asset.id if src_asset else f"blank-{s.id}",
             is_still=video is None,
-            overlay=ensure_overlay(s, brief, is_last, with_subtitle=False) if overlay_has_content(s, is_last) else None,
+            overlay=ensure_overlay(s, brief, is_last, with_subtitle=False, badge=badge) if has_overlay else None,
             tts=abs_path(tts),
             tts_duration=(tts.duration_sec or 0.0) if tts else 0.0,
-            is_mock=bool(src_asset.is_mock) if src_asset else True,
-            subtitle=(s.narration_text if tts and s.narration_text else s.subtitle_text) or "",  # show what is spoken
-            words=(s.tts_words or []) if (s.tts_text or "") == (s.narration_text or "") else [],
+            is_mock=bool(src_asset.is_mock or (tts and tts.is_mock)) if src_asset else True,
+            subtitle="" if project.sound_only else ((s.narration_text if tts else s.subtitle_text) or ""),
+            words=(s.tts_words or []) if tts else [],
             keywords=shot_keywords(s, brief),
             transition=s.transition_in or DEFAULT_TRANSITION.get(s.shot_type, "fade"),
             is_outro=is_last or s.shot_type == "outro",
+            voice_aligned=s.voice_duration_sec is not None,
+            recipe_sfx=recipe_sfx,
+            use_native_audio=native,
+            slow_factor=slow_factor,
         ))
     return segs
 

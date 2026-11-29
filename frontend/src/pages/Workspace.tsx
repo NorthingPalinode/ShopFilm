@@ -3,7 +3,7 @@ import { AlertTriangle, Check, Clapperboard, WandSparkles } from "lucide-react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { DirectorJournal } from "../components/DirectorJournal";
 import { StyleBibleButton } from "../components/StyleBibleBar";
-import { Badge, Button, Spinner } from "../components/ui";
+import { Badge, Button, Spinner, errMsg } from "../components/ui";
 import { api } from "../lib/api";
 import { useProject, useProjectAction } from "../lib/hooks";
 import { STEPS } from "../lib/production";
@@ -24,16 +24,16 @@ function maxStep(data: ProjectState): number {
 export default function Workspace() {
   const { id = "" } = useParams();
   const [params, setParams] = useSearchParams();
-  const { data, isPending, error } = useProject(id);
+  const { data, isPending, error, refetch } = useProject(id);
   const go = (step: number) => setParams({ step: String(step) });
   const autopilot = useProjectAction(id, () => api.autopilot(id));
-  if (!data) return <main className="app-width py-8">{isPending ? <Spinner /> : <p className="text-danger">加载失败 · {error?.message}</p>}</main>;
+  if (!data) return <main className="app-width py-8">{isPending ? <p className="studio-message" role="status"><Spinner /> 正在加载草稿…</p> : <div className="studio-message"><p>加载失败 · {errMsg(error)}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>重试</Button></div>}</main>;
 
   const reach = maxStep(data);
   const active = Math.max(1, Math.min(Number(params.get("step")) || reach, reach));
   return (
     <main className="app-width pb-20">
-      <div className="page-head flex flex-wrap items-center gap-3">
+      <div className="page-head flex flex-wrap items-center gap-2">
         <h1>{data.project.title}</h1>
         <Badge tone="brew"><Clapperboard className="size-3.5" /> 导演模式</Badge>
         <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -41,19 +41,16 @@ export default function Workspace() {
           {data.preview?.status === "succeeded" && <Link to={`/film/${id}`} className="text-sm text-secondary underline">成片与发布</Link>}
         </div>
       </div>
-      <nav aria-label="导演步骤" className="mb-7 flex items-center gap-2 overflow-x-auto px-0.5 py-1 scrollbar-thin">
+      <nav aria-label="导演步骤" className="director-steps scrollbar-thin">
         {STEPS.map((label, i) => {
           const step = i + 1;
-          return <button key={label} disabled={step > reach} aria-current={step === active ? "step" : undefined} onClick={() => go(step)} className={clsx(
-            "flex shrink-0 items-center gap-2 rounded-full border border-border-warm px-3 py-1.5 text-sm",
-            step === active ? "border-coffee bg-coffee text-on-coffee" : step < reach ? "bg-success-soft text-success" : "bg-surface text-secondary",
-            step > reach && "opacity-55",
-          )}>
-            <span className="grid size-5 place-items-center rounded-full border border-current text-[11px]">{step < active ? <Check className="size-3" /> : step}</span>{label}
+          return <button key={label} disabled={step > reach} aria-current={step === active ? "step" : undefined} onClick={() => go(step)} className={clsx(step < reach && step !== active && "text-success")}>
+            <span className="font-mono text-xs">{step < reach && step !== active ? <Check className="size-4" /> : String(step).padStart(2, "0")}</span>{label}
           </button>;
         })}
       </nav>
-      {data.project.autopilot?.error && <p className="mb-4 flex gap-2 rounded-xl bg-accent-soft p-3 text-sm text-danger"><AlertTriangle className="size-4" />{data.project.autopilot.error}</p>}
+      {active === reach && reach < STEPS.length && <p className="mb-4 text-sm text-muted">完成「{STEPS[active - 1]}」后可以进入下一步。</p>}
+      {data.project.autopilot?.error && <p className="mb-4 flex gap-2 rounded-md bg-accent-soft p-3 text-sm text-danger" role="alert"><AlertTriangle className="size-4" />{data.project.autopilot.error}</p>}
       {data.project.autopilot?.running && <Link className="mb-4 inline-flex rounded-xl bg-accent-soft p-3 text-sm underline" to={`/film/${id}`}>打开拍摄进度</Link>}
 
       {active === 1 && <Step1Input key={id} data={data} onNext={() => go(2)} />}

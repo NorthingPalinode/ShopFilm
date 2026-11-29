@@ -205,7 +205,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
     }
   };
 
-  const list = modelsQ.data?.slots?.[slot] ?? [];
+  const list = (modelsQ.data?.slots[slot] ?? []).filter((profile) => slot !== "video" || !profile.is_mock);
   const activeId = modelsQ.data?.active?.[slot];
 
   return (
@@ -213,7 +213,9 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
       {/* 4 Slot Tabs */}
       <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
         {SLOT_META.map((s) => {
-          const activeProfile = modelsQ.data?.slots?.[s.slot]?.find((x) => x.id === modelsQ.data?.active?.[s.slot]);
+          const activeProfile = modelsQ.data?.slots[s.slot].find((profile) =>
+            profile.id === modelsQ.data?.active[s.slot] && (s.slot !== "video" || !profile.is_mock),
+          );
           return (
             <button
               key={s.slot}
@@ -229,7 +231,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
             >
               <div className="text-[13px] font-semibold">{s.title}</div>
               <div className={clsx("mt-0.5 truncate text-[11px]", slot === s.slot ? "text-subtle/80" : "text-muted")}>
-                {activeProfile?.model || "加载中…"}
+                {activeProfile?.display_name ?? activeProfile?.model ?? (modelsQ.isPending ? "加载中…" : "未选择")}
               </div>
             </button>
           );
@@ -482,7 +484,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
                       {!p.is_mock && p.provider_type !== "edge_tts" && (
                         p.has_api_key ? (
                           <Badge tone="ok">
-                            <KeyRound className="size-2.5" /> {p.api_key_masked}
+                            <KeyRound className="size-2.5" /> 已配置
                           </Badge>
                         ) : (
                           <Badge tone="warn">未配 Key</Badge>
@@ -490,7 +492,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
                       )}
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-2 pl-6 text-[12px] text-muted">
-                      <code className="rounded bg-subtle/70 px-1.5 py-0.5 text-[11px] text-secondary">{p.model}</code>
+                      <code className="rounded bg-subtle/70 px-1.5 py-0.5 text-[11px] text-secondary">{p.display_name ?? p.model}</code>
                       {p.voice && <span className="text-[11px]">音色：{p.voice}</span>}
                       {p.description && <span>{p.description}</span>}
                     </div>

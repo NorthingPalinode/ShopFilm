@@ -18,7 +18,6 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import GlideSelect from "../components/GlideSelect";
 import { JournalList } from "../components/DirectorJournal";
 import { ProfileMenu, ProjectVideoMenu, ProjectVoiceMenu, ShotCountMenu } from "../components/ProductionControls";
 import { Badge, Button, Card, Counter, Modal, Spinner, errMsg, inputCls, toast } from "../components/ui";
@@ -53,18 +52,19 @@ export default function Step3Storyboard({ data, onNext }: { data: ProjectState; 
   const durOk = finalDuration >= 15 && finalDuration <= 30;
   const hasVideos = shots.some((s) => s.video_versions.length);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const voice = useProjectAction(id, () => api.prepareVoice(id), { success: "已重新配音，并按真实语速对齐了镜头时长" });
-  const voiceStale = shots.some((s) => s.narration_text && (!s.tts_url || s.tts_stale));
+  const voice = useNarrationAction(id);
+  const soundOnly = data.project.sound_only;
+  const voiceStale = !soundOnly && shots.some((s) => s.narration_text && (!s.voice_timed || !s.tts_url || s.tts_stale));
 
   // Auto-continue: a fresh storyboard starts drawing keyframes immediately (cheap, a few seconds each).
   const autoKf = useRef(false);
   useEffect(() => {
-    if (!autoKf.current && shots.length && shots.every((s) => !s.keyframe_url && !s.keyframe_task) && !data.project.autopilot?.running) {
+    if (!autoKf.current && !voiceStale && shots.length && shots.every((s) => !s.keyframe_url && !s.keyframe_task) && !data.project.autopilot?.running) {
       autoKf.current = true;
       genAll.mutate(undefined);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shots.length]);
+  }, [shots.length, voiceStale]);
 
   return (
     <div>
@@ -75,34 +75,37 @@ export default function Step3Storyboard({ data, onNext }: { data: ProjectState; 
       </div>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <ShotCountMenu count={shots.length || data.project.target_shot_count} duration={total} choose={(target) => {
+          {soundOnly ? <Badge tone="neutral">纯音效版 · {finalDuration || data.project.production.duration} 秒</Badge> : <ShotCountMenu count={shots.length || data.project.target_shot_count} duration={shots.length && !voiceStale ? Number(finalDuration.toFixed(1)) : undefined} durations={data.project.production.duration_options} choose={(target) => {
             if (target !== shots.length && !regenBoard.isPending && window.confirm("重新拆分镜会替换现有首帧和视频，确定吗？")) regenBoard.mutate(target);
-          }} />
+          }} />}
           <Button variant="outline" size="sm" icon={<Plus className="size-3.5" />} loading={addShot.isPending} disabled={shots.length >= 8} onClick={() => addShot.mutate(undefined)}>加一镜</Button>
           <Button variant="ghost" size="sm" icon={<RefreshCw className="size-3.5" />} loading={regenBoard.isPending} onClick={() => {
             if (window.confirm("重新拆分镜会替换现有首帧和视频，确定吗？")) regenBoard.mutate(shots.length || 4);
           }}>重拆</Button>
-          {data.end_card_seconds > 0 && <Badge tone={durOk ? "neutral" : "bad"}>含门店卡 · {finalDuration} 秒</Badge>}
-          {!durOk && <Badge tone="bad">总时长需 15–30 秒</Badge>}
+          {data.end_card_seconds > 0 && !voiceStale && <Badge tone={durOk ? "neutral" : "bad"}>含门店卡 · {finalDuration.toFixed(1)} 秒</Badge>}
+          {!durOk && !voiceStale && <Badge tone="bad">总时长需 15–30 秒</Badge>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <ProfileMenu slot="image" />
           <Button icon={<Sparkles className="size-4" />} loading={genAll.isPending || generating} disabled={!missing.length} onClick={() => genAll.mutate(undefined)}>生成首帧</Button>
         </div>
       </div>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
+      {!soundOnly && <div className="mb-4 flex flex-wrap items-center gap-2">
+        {shots.length > 0 && <span className="text-sm text-muted">每幕口播建议约 {data.narration_target} 字，配音后确定画面时长</span>}
         {voiceStale && <span className="inline-flex items-center gap-1 text-sm text-warning"><Mic className="size-4" />口播待配音或有改动</span>}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <ProjectVoiceMenu data={data} />
-          <Button size="sm" variant="outline" loading={voice.isPending} onClick={() => voice.mutate(undefined)}>重新配音</Button>
+          <Button size="sm" variant="outline" loading={voice.isPending && !voice.variables} disabled={!shots.length || voice.isPending} onClick={() => voice.mutate(false)}>重新配音</Button>
+          <Button size="sm" variant="outline" loading={voice.isPending && !!voice.variables} disabled={!shots.length || voice.isPending} onClick={() => voice.mutate(true)}>扩充口播并配音</Button>
         </div>
-      </div>
+      </div>}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {shots.map((s) => (
           <ShotCard
             key={s.id}
             shot={s}
+            soundOnly={soundOnly}
             projectId={id}
             chips={data.edit_chips}
             canDelete={shots.length > 1}
@@ -121,7 +124,7 @@ export default function Step3Storyboard({ data, onNext }: { data: ProjectState; 
           <h3 className="flex items-center gap-2 font-semibold"><BookOpenText className="size-4" /> 导演手记</h3>
           <p className="mt-1 text-sm text-secondary">{data.project.journal.filter((entry) => entry.step <= 3).at(-1)?.text ?? "审核首帧后，导演会按分镜逐一拍摄。"}</p>
         </div>
-        <Button icon={<ArrowRight className="size-4" />} loading={approveAll.isPending || startVideos.isPending} disabled={!shots.length || shots.some((shot) => !shot.keyframe_url) || !durOk || generating} onClick={() => {
+        <Button icon={<ArrowRight className="size-4" />} loading={approveAll.isPending || startVideos.isPending} disabled={!shots.length || shots.some((shot) => !shot.keyframe_url) || (!durOk && !voiceStale) || generating || voice.isPending} onClick={() => {
           const next = () => hasVideos ? onNext() : setConfirmOpen(true);
           if (allApproved) next();
           else approveAll.mutate(undefined, { onSuccess: next });
@@ -154,11 +157,12 @@ export default function Step3Storyboard({ data, onNext }: { data: ProjectState; 
 
 function ConfirmSummary({ data }: { data: ProjectState }) {
   const n = data.shots.length;
+  const soundOnly = data.project.sound_only;
   const rows: [string, string][] = [
-    ["镜头", `${n} 个 · 总时长 ${data.total_duration} 秒`],
+    ["镜头", `${n} 个 · ${soundOnly || data.shots.every((s) => s.voice_timed && !s.tts_stale) ? `总时长 ${(data.total_duration + data.end_card_seconds).toFixed(1)} 秒` : `每幕约 ${data.narration_target} 字`}`],
     ["视频模型", data.project.production.model],
     ["预计耗时", "约 " + timeRange(data.project.production.min_seconds, data.project.production.max_seconds)],
-    ["配音", `${data.providers.tts.model} · 已按真实语速对齐时长`],
+    ["声音", soundOnly ? "音效与背景音乐" : `${data.providers.tts.model} · 已按真实语速对齐时长`],
   ];
   return (
     <div>
@@ -175,7 +179,7 @@ function ConfirmSummary({ data }: { data: ProjectState }) {
           <div key={s.id} className="overflow-hidden rounded-lg border border-border-warm">
             {s.keyframe_url && <img src={s.keyframe_url} className="aspect-[9/16] w-full object-cover" alt="" />}
             <div className="truncate px-1.5 py-1 text-[11px] text-muted">
-              {s.order_index + 1}. {s.title} · {s.duration_sec}s
+              {s.order_index + 1}. {s.title} {(soundOnly || s.voice_timed && !s.tts_stale) ? `· ${s.duration_sec.toFixed(1)} 秒` : ""}
             </div>
           </div>
         ))}
@@ -185,12 +189,21 @@ function ConfirmSummary({ data }: { data: ProjectState }) {
   );
 }
 
-type Draft = Pick<Shot, "duration_sec" | "visual_description_zh" | "narration_text" | "subtitle_text" | "overlay_badge_text">;
+export function useNarrationAction(projectId: string) {
+  return useProjectAction(projectId, async (expand: boolean) => {
+    const result = await api.prepareVoice(projectId, expand);
+    const { expanded, retake, total_duration } = result.voice;
+    const summary = expanded.length ? `已扩充 ${expanded.length} 幕口播` : expand ? "已试配，现有口播字数足够" : "已按现有口播重新配音";
+    toast(`${summary}，成片约 ${total_duration.toFixed(1)} 秒${retake.length ? `。镜头 ${retake.join("、")} 需要重新生成` : ""}`, "info");
+    return result;
+  });
+}
+
+type Draft = Pick<Shot, "visual_description_zh" | "narration_text" | "subtitle_text" | "overlay_badge_text">;
 
 export function useShotDraft(shot: Shot, projectId: string) {
   const qc = useQueryClient();
   const pick = (s: Shot): Draft => ({
-    duration_sec: s.duration_sec,
     visual_description_zh: s.visual_description_zh,
     narration_text: s.narration_text,
     subtitle_text: s.subtitle_text,
@@ -199,12 +212,21 @@ export function useShotDraft(shot: Shot, projectId: string) {
   const [draft, setDraft] = useState<Draft>(pick(shot));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  useEffect(() => setDraft(pick(shot)), [shot.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pending = useRef<Partial<Draft>>({});
+  useEffect(() => {
+    pending.current = {};
+  }, [shot.id]);
+  useEffect(() => {
+    setDraft({ ...pick(shot), ...pending.current });
+  }, [shot.id, shot.narration_text, shot.subtitle_text, shot.visual_description_zh, shot.overlay_badge_text]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const save = useDebounced(async (d: Draft) => {
+  const save = useDebounced(async (sid: string) => {
+    if (sid !== shot.id) return;
+    const patch = pending.current;
+    pending.current = {};
     setSaving(true);
     try {
-      await api.patchShot(shot.id, d);
+      await api.patchShot(sid, patch);
       setError(null);
       qc.invalidateQueries({ queryKey: ["project", projectId] });
     } catch (e) {
@@ -215,15 +237,16 @@ export function useShotDraft(shot: Shot, projectId: string) {
   }, 600);
 
   const update = (patch: Partial<Draft>) => {
-    const next = { ...draft, ...patch };
-    setDraft(next);
-    save(next);
+    pending.current = { ...pending.current, ...patch };
+    setDraft((previous) => ({ ...previous, ...patch }));
+    save(shot.id);
   };
   return { draft, update, error, saving };
 }
 
 function ShotCard({
   shot,
+  soundOnly,
   projectId,
   chips,
   canDelete,
@@ -231,6 +254,7 @@ function ShotCard({
   onDelete,
 }: {
   shot: Shot;
+  soundOnly: boolean;
   projectId: string;
   chips: string[];
   canDelete: boolean;
@@ -242,6 +266,8 @@ function ShotCard({
   const [showPrompt, setShowPrompt] = useState(false);
   const kt = shot.keyframe_task;
   const busy = kt && (kt.status === "pending" || kt.status === "running");
+  const textRejected = kt?.status === "failed" && kt.error_code === "InputTextSensitiveContentDetected";
+  const canRecompose = textRejected && Boolean(shot.ref_url);
   const refresh = () => qc.invalidateQueries({ queryKey: ["project", projectId] });
 
   const [fbOpen, setFbOpen] = useState(false);
@@ -262,12 +288,15 @@ function ShotCard({
       setRegenLoading(false);
     }
   };
-  const regenPlain = async () => {
+  const regenPlain = async (compositionOnly = false) => {
+    setRegenLoading(true);
     try {
-      await api.regenKeyframe(shot.id);
-      refresh();
+      await api.regenKeyframe(shot.id, "", [], compositionOnly);
+      await refresh();
     } catch (e) {
       toast(errMsg(e));
+    } finally {
+      setRegenLoading(false);
     }
   };
   const approve = async (v: boolean) => {
@@ -294,10 +323,9 @@ function ShotCard({
         {!shot.keyframe_url && !busy && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted">
             <ImageIcon className="size-8" />
-            {kt?.status === "failed" && <span className="px-4 text-center text-[12px] text-danger">失败：{kt.error}</span>}
-            <Button size="sm" variant="ai" onClick={regenPlain}>
+            {!textRejected && <Button size="sm" variant="ai" loading={regenLoading} onClick={() => void regenPlain()}>
               生成首帧
-            </Button>
+            </Button>}
           </div>
         )}
         <div className="absolute left-2.5 top-2.5 flex flex-wrap gap-1">
@@ -342,20 +370,7 @@ function ShotCard({
         <div className="flex items-center justify-between gap-2">
           <h3 className="min-w-0 truncate font-semibold text-coffee">{shot.title}</h3>
           <div className="flex shrink-0 items-center gap-1.5">
-            <GlideSelect
-              options={[
-                { value: "3", label: "3 秒", tag: "紧凑" },
-                { value: "4", label: "4 秒", tag: "适中" },
-                { value: "5", label: "5 秒", tag: "舒展" },
-              ]}
-              value={String(draft.duration_sec)}
-              onChange={(v) => update({ duration_sec: Number(v) })}
-              ariaLabel="单镜时长"
-              size="sm"
-              menuWidth={128}
-              align="right"
-              surfaceColor="var(--color-canvas)"
-            />
+            <span className="text-xs text-muted">{soundOnly || shot.voice_timed && !shot.tts_stale ? `${shot.duration_sec.toFixed(1)} 秒` : "待配音定时"}</span>
             {canDelete && (
               <button
                 type="button"
@@ -369,6 +384,15 @@ function ShotCard({
             )}
           </div>
         </div>
+        {kt?.status === "failed" && (
+          <div className="rounded-lg bg-red-50 p-2.5 text-[12px] text-danger">
+            <p role="alert" className="break-words">{kt.error || "首帧生成失败"}</p>
+            {canRecompose && <Button className="mt-2" size="sm" variant="outline" loading={regenLoading} onClick={() => void regenPlain(true)}>
+              按原图简洁重绘
+            </Button>}
+            {kt.request_id && <details className="mt-1.5"><summary>查看请求编号</summary><span className="font-mono break-all">{kt.request_id}</span></details>}
+          </div>
+        )}
         <details className="group rounded-lg border border-border-warm bg-canvas/50">
           <summary className="flex list-none items-center justify-between gap-2 px-2.5 py-1.5 text-[12px] font-medium text-secondary">
             <span>镜头设置与质检</span><ChevronDown className="size-3.5 transition group-open:rotate-180" />
@@ -407,18 +431,18 @@ function ShotCard({
             )}
           </div>
         )}
-        <div className="flex items-center gap-2">
+        {!soundOnly && <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
             <TextRow
               label="口播字幕"
               value={draft.narration_text}
-              limit={charLimit(draft.duration_sec)}
+              limit={shot.char_limit}
               onChange={(v) => update({ narration_text: v, subtitle_text: v })}
             />
           </div>
           <VoiceButton url={shot.tts_url} duration={shot.tts_duration} />
-        </div>
-        <TextRow label="画面贴片" value={draft.overlay_badge_text} limit={10} onChange={(v) => update({ overlay_badge_text: v })} placeholder="可选，如 ¥22" />
+        </div>}
+        <TextRow label="画面贴片" value={draft.overlay_badge_text} limit={soundOnly ? 5 : 10} onChange={(v) => update({ overlay_badge_text: v })} placeholder={soundOnly ? "如现切鲜果" : "可选，如 ¥22"} />
         {error && <p className="text-[12px] text-danger">{error}</p>}
         {saving && <p className="text-[11px] text-muted">保存中…</p>}
 
@@ -525,8 +549,6 @@ export function TextRow({
     </div>
   );
 }
-
-export const charLimit = (sec: number) => Math.max(4, Math.floor(4 * (sec - 0.5)));
 
 function VoiceButton({ url, duration }: { url: string | null; duration: number | null }) {
   const [playing, setPlaying] = useState(false);

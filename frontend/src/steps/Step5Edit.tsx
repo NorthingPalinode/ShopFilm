@@ -23,7 +23,7 @@ import { Badge, Button, Card, Spinner, errMsg, inputCls, toast } from "../compon
 import { api } from "../lib/api";
 import { fmtSec, useDebounced, useProjectAction } from "../lib/hooks";
 import type { ProjectState, Shot, Task } from "../lib/types";
-import { TextRow, charLimit, useShotDraft } from "./Step3Storyboard";
+import { TextRow, useNarrationAction, useShotDraft } from "./Step3Storyboard";
 import { GenerationSummary, activeVideo, latestVideo } from "./Step4Generate";
 
 type Tab = "shot" | "text" | "audio" | "export";
@@ -48,7 +48,7 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
           <div className="mb-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="text-[13px] font-semibold text-coffee">成片预览</span>
-              <Badge tone="neutral">{data.shots.length} 镜 · {data.total_duration}s</Badge>
+              <Badge tone="neutral">{data.shots.length} 镜 · {data.total_duration.toFixed(1)}s</Badge>
             </div>
             {shot && (
               <span className="truncate text-[12px] text-muted">
@@ -89,7 +89,7 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
                         {i + 1}. {s.title}
                       </div>
                       <div className="text-[9.5px] text-surface/80">
-                        {s.duration_sec}s {v ? `· v${v.version_no}` : "· 待生成"}
+                        {s.duration_sec.toFixed(1)}s {v ? `· v${v.version_no}` : "· 待生成"}
                       </div>
                     </div>
                     {(s.video_stale || busy) && (
@@ -285,7 +285,7 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
             <div className="flex items-center gap-2">
               <Badge tone="brew">镜头 {shot.order_index + 1}</Badge>
               <span className="font-semibold text-coffee">{shot.title}</span>
-              <span className="ml-auto text-[12px] text-muted">{shot.duration_sec}s</span>
+              <span className="ml-auto text-[12px] text-muted">{shot.duration_sec.toFixed(1)}s</span>
             </div>
             <p className="mt-2 text-[13px] leading-relaxed text-secondary">{shot.visual_description_zh}</p>
           </div>
@@ -489,13 +489,14 @@ function TextPanel({
     <div className="space-y-4">
       <div className="flex items-center gap-2 rounded-xl bg-green-50 px-3.5 py-2.5 text-[12px] text-success">
         <CheckCircle2 className="size-4 shrink-0" />
-        口播与字幕已合一：修改后无需重拍视频，左侧预览几秒内同步更新画面字幕并自动重新配音。
+        {data.project.sound_only ? "使用 3–5 字的卖点贴片，片尾展示价格和优惠。" : "修改口播会同步更新字幕和配音。画面短于新配音的镜头会提示重拍。"}
       </div>
       <div className="grid gap-3.5 md:grid-cols-2">
         {data.shots.map((s, i) => (
           <ShotTextEditor
             key={s.id}
             shot={s}
+            soundOnly={data.project.sound_only}
             projectId={id}
             active={i === selectedIndex}
             onFocus={() => onSelectShot(i)}
@@ -508,17 +509,19 @@ function TextPanel({
 
 function ShotTextEditor({
   shot,
+  soundOnly,
   projectId,
   active,
   onFocus,
 }: {
   shot: Shot;
+  soundOnly: boolean;
   projectId: string;
   active: boolean;
   onFocus: () => void;
 }) {
   const { draft, update, error } = useShotDraft(shot, projectId);
-  const lim = charLimit(draft.duration_sec);
+  const lim = shot.char_limit;
   return (
     <div
       onClick={onFocus}
@@ -531,18 +534,18 @@ function ShotTextEditor({
         <Badge tone={active ? "ai" : "brew"}>镜头 {shot.order_index + 1}</Badge>
         <span className="truncate font-semibold text-coffee">{shot.title}</span>
         <span className="ml-auto shrink-0 text-muted">
-          {draft.duration_sec}s · ≤{lim} 字
+          {shot.tts_stale ? "待配音定时" : `${shot.duration_sec.toFixed(1)}s`}{!soundOnly && ` · ≤${lim} 字`}
         </span>
       </div>
       <div className="space-y-2">
-        <TextRow
+        {!soundOnly && <TextRow
           label="口播字幕"
           value={draft.narration_text}
           limit={lim}
           onChange={(v) => update({ narration_text: v, subtitle_text: v })}
-        />
+        />}
         {shot.shot_type !== "outro" ? (
-          <TextRow label="画面贴片" value={draft.overlay_badge_text} limit={10} onChange={(v) => update({ overlay_badge_text: v })} placeholder="可选，如 ¥22" />
+          <TextRow label="画面贴片" value={draft.overlay_badge_text} limit={soundOnly ? 5 : 10} onChange={(v) => update({ overlay_badge_text: v })} placeholder={soundOnly ? "如现切鲜果" : "可选，如 ¥22"} />
         ) : (
           <p className="rounded-lg bg-canvas px-2.5 py-1.5 text-[11px] text-muted">
             片尾价格卡自动读取「商品事实锁」中的商品名、价格与优惠。
@@ -559,7 +562,8 @@ function AudioPanel({ data }: { data: ProjectState }) {
   const id = data.project.id;
   const bgm = useQuery({ queryKey: ["bgm"], queryFn: api.bgm });
   const patch = useProjectAction(id, (bgm_id: string) => api.patchProject(id, { bgm_id }), { success: "已切换背景音乐，预览将自动更新" });
-  const voiceAction = useProjectAction(id, () => api.prepareVoice(id), { success: "已重新合成配音并刷新预览" });
+  const voiceAction = useNarrationAction(id);
+  const retake = data.shots.filter((shot) => shot.video_too_short).map((shot) => shot.order_index + 1);
   const [playing, setPlaying] = useState<string | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
 
@@ -578,7 +582,7 @@ function AudioPanel({ data }: { data: ProjectState }) {
   return (
     <div className="space-y-5">
       {/* Voice settings with GlideSelect */}
-      <div className="rounded-xl border border-border-warm bg-canvas/45 p-4">
+      {!data.project.sound_only && <div className="rounded-xl border border-border-warm bg-canvas/45 p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Mic className="size-4 text-coffee" />
@@ -587,10 +591,12 @@ function AudioPanel({ data }: { data: ProjectState }) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <ProjectVoiceMenu data={data} />
-            <Button size="sm" variant="outline" loading={voiceAction.isPending} onClick={() => voiceAction.mutate(undefined)}>重新配音</Button>
+            <Button size="sm" variant="outline" loading={voiceAction.isPending && !voiceAction.variables} disabled={voiceAction.isPending} onClick={() => voiceAction.mutate(false)}>重新配音</Button>
+            <Button size="sm" variant="outline" loading={voiceAction.isPending && !!voiceAction.variables} disabled={voiceAction.isPending} onClick={() => voiceAction.mutate(true)}>扩充口播并配音</Button>
           </div>
         </div>
-      </div>
+        {retake.length > 0 && <p className="text-sm text-warning">镜头 {retake.join("、")} 的视频短于新配音，请在视频生成页重拍。</p>}
+      </div>}
 
       {/* BGM grid: clean 2-column cards, no vertical text squishing */}
       <div>
@@ -598,7 +604,7 @@ function AudioPanel({ data }: { data: ProjectState }) {
           <h4 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-coffee">
             <Music className="size-4 text-coffee" /> 背景音乐
           </h4>
-          <span className="text-[11.5px] text-muted">人声出现时自动闪避压低音乐音量</span>
+          {!data.project.sound_only && <span className="text-[11.5px] text-muted">人声出现时自动闪避压低音乐音量</span>}
         </div>
         <div className="grid gap-2.5 sm:grid-cols-2">
           {(bgm.data ?? []).map((b) => {

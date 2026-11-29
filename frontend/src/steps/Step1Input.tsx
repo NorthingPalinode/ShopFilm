@@ -140,7 +140,7 @@ export default function Step1Input({ data, onNext }: { data: ProjectState; onNex
         </div>
 
         <div className="mt-5 flex flex-wrap items-center gap-2">
-          <ShotCountMenu count={data.project.target_shot_count} duration={data.project.production.duration} choose={(target_shot_count) => patch.mutate({ target_shot_count })} />
+          <ShotCountMenu count={data.project.target_shot_count} durations={data.project.production.duration_options} choose={(target_shot_count) => patch.mutate({ target_shot_count })} />
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <ProfileMenu slot="llm" />
             <Button variant="ai" icon={<Sparkles className="size-4" />} loading={analyze.isPending} disabled={!prompt.trim()} onClick={() => analyze.mutate(undefined)}>

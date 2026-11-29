@@ -6,12 +6,14 @@ persisted in `storage/model_settings.json` (gitignored).
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
 
 from ..config import STORAGE_DIR, settings
+from .templates import duration_for
 
 Slot = Literal["llm", "image", "video", "tts"]
 SLOTS: tuple[Slot, ...] = ("llm", "image", "video", "tts")
@@ -391,11 +393,7 @@ def _save_raw(data: dict) -> None:
 
 
 def _mask_key(key: str) -> str:
-    if not key:
-        return ""
-    if len(key) <= 10:
-        return "•" * len(key)
-    return f"{key[:5]}••••{key[-4:]}"
+    return "已配置" if key else ""
 
 
 def all_profiles() -> list[ModelProfile]:
@@ -620,14 +618,8 @@ def model_display_name(p: ModelProfile) -> str:
         return "FFmpeg · MOCK"
     if p.provider_type == "minimax_video":
         return "MiniMax H3-Lite"
-    names = {
-        "doubao-seedance-2.5-flash": "Seedance 2.5 Flash",
-        "doubao-seedance-2.5-pro": "Seedance 2.5 旗舰",
-        "doubao-seedance-2.0-fast": "Seedance 2.0 Fast",
-        "doubao-seedance-2.0": "Seedance 2.0",
-        "doubao-seedance-2.0-mini": "Seedance 2.0 Mini",
-    }
-    return names.get(p.model, p.model)
+    name = re.sub(r"-\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$", "", p.model)
+    return re.sub(r"^(doubao-seedance-\d+)-(\d+)(?=-|$)", r"\1.\2", name)
 
 
 def video_options(p: ModelProfile) -> list[dict]:
@@ -661,7 +653,7 @@ def video_profile(profile_id: str | None = None, resolution: str | None = None) 
     return profile
 
 
-def estimate_production(shot_count: int, profile_id: str | None = None, resolution: str | None = None) -> dict:
+def estimate_production(shot_count: int, profile_id: str | None = None, resolution: str | None = None, *, end_card_seconds: int = 0) -> dict:
     import math
 
     profile = video_profile(profile_id, resolution)
@@ -675,7 +667,8 @@ def estimate_production(shot_count: int, profile_id: str | None = None, resoluti
         "shot_min_seconds": opt["seconds"][0],
         "shot_max_seconds": opt["seconds"][1],
         "model": f'{model_display_name(profile)} · {opt["resolution"].upper()}',
-        "duration": min(30, max(15, shot_count * (5 if shot_count <= 5 else 4))),
+        "duration": duration_for(shot_count, 30 - end_card_seconds) + end_card_seconds,
+        "duration_options": {count: duration_for(count, 30 - end_card_seconds) + end_card_seconds for count in range(3, 9)},
     }
 
 

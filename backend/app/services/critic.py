@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from . import shot_recipes
 from .providers import get_llm_profile
 from .providers.llm import llm_json
 
@@ -48,6 +49,24 @@ async def critique_keyframes(ref: Path | None, candidates: list[Path], shot, anc
         return None
     imgs = ([ref] if ref else []) + candidates
     offset = 1 if ref else 0
+    recipe = shot_recipes.get(getattr(shot, "recipe", ""))
+    crop = bool(ref and recipe and recipe.crop)
+    appearance = (
+        "1 product_fidelity：按构图裁切，只对比候选实际可见区域与图0对应区域。检查可见容器材质与形状、液体颜色和可见层次、冰块与装饰，"
+        "忽略画面外的杯身、杯底和其他细节；画成不同容器或不同饮品的，product_fidelity 不超过 5 分。"
+        "画面内的容器必须物理完整：被画面边缘裁掉属于正常构图，但杯子在画面内缺口、被截平、没有杯沿或液面悬空的，"
+        "product_fidelity 不超过 3 分。"
+        if crop else
+        "1 product_fidelity：先看清图0里商品从上到下的颜色层次、冰块、顶部装饰和吸管，再逐项对比候选："
+        "容器轮廓与比例、液体颜色及其从上到下的顺序、有无冰块、顶部装饰、吸管是否与图0一致；有无变形、重影、多出一个商品。"
+        "颜色顺序不同、少了或多了冰块/装饰，说明画成了另一款商品，product_fidelity 不超过 5 分。"
+    )
+    if crop and recipe.id in shot_recipes.DRINK_HOOKS:
+        appearance += (
+            "首帧只拍杯沿内侧的饮品液面，杯身和杯底均出画。同款冰块或对应果片悬在液面上方且尚未触液。"
+            "配方指定悬空的主体属于正常布置，只核对它的原料类型及杯中其余可见细节。"
+            "如果出现整杯中景、缺少悬空主体或已发生飞溅，intent_match 不超过 4 分。"
+        )
     ref_line = (
         "图0 是商家实拍的商品原图，是唯一的标准答案。"
         + (f"文字备注（可能不准，与图0冲突时一律以图0为准）：{anchors}。" if anchors else "")
@@ -64,10 +83,7 @@ async def critique_keyframes(ref: Path | None, candidates: list[Path], shot, anc
             f"{ref_line}{cand_line}。\n"
             f"本镜头意图：{shot.title}｜{shot.visual_description_zh}\n"
             "对每个候选逐项打 0-10 分：\n"
-            "1 product_fidelity：先看清图0里商品从上到下的颜色层次、冰块、顶部装饰和吸管，再逐项对比候选："
-            "容器轮廓与比例、液体颜色及其从上到下的顺序、有无冰块、顶部装饰、吸管是否与图0一致；有无变形、重影、多出一个商品。"
-            "颜色顺序不同、少了或多了冰块/装饰，说明画成了另一款商品，product_fidelity 不超过 5 分。"
-            "图0 可能是随手拍或示意图，只比较商品本身的外观要素，不比较画风、拍摄角度、光线和背景。\n"
+            f"{appearance}图0 可能是随手拍或示意图，只比较商品本身的外观要素，不比较画风、拍摄角度、光线和背景。\n"
             "2 text_artifacts：是否出现任何文字/伪文字/乱码/水印/Logo（出现即≤3分）。\n"
             "3 intent_match：画面是否符合本镜头意图（景别、主体、场景）。\n"
             "issues 用中文短语列出具体问题（如“杯身右侧出现乱码字样”），没有就留空。\n"
@@ -96,13 +112,17 @@ async def critique_keyframes(ref: Path | None, candidates: list[Path], shot, anc
             scores.append(d)
     if not scores:
         return None
-    best = max(scores, key=lambda d: d["total"])
+    def passes(score: dict) -> bool:
+        return (score["product_fidelity"] >= PASS_PRODUCT and score["text_artifacts"] >= PASS_TEXT
+                and score["intent_match"] >= PASS_INTENT)
+
+    eligible = ([score for score in scores if passes(score)] or scores) if crop else scores
+    best = max(eligible, key=lambda d: d["total"])
     if 0 <= out.best_index < len(candidates):
-        chosen = next((d for d in scores if d["index"] == out.best_index), best)
+        chosen = next((d for d in eligible if d["index"] == out.best_index), best)
         if chosen["total"] >= best["total"] - 0.5:  # trust the model unless its pick clearly scores worse
             best = chosen
-    passed = (best["product_fidelity"] >= PASS_PRODUCT and best["text_artifacts"] >= PASS_TEXT
-              and best["intent_match"] >= PASS_INTENT)
+    passed = passes(best)
     fix = ""
     if not passed:
         fix = (out.fix_for_prompt or "").strip() or "修正以下问题：" + "；".join(best.get("issues", [])[:3])

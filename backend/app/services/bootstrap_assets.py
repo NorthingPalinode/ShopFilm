@@ -306,6 +306,7 @@ def _write_bgm(target: Path, chords, chord_len, arp_step, seed):
 
 
 SFX_DIR = STORAGE_DIR / "cache" / "sfx"
+RECORDED_SFX_DIR = ASSETS_DIR / "sfx"
 # Procedurally synthesized sound effects (no third-party copyright).
 SFX_SPECS = {
     "whoosh": ["-f", "lavfi", "-i", "anoisesrc=color=pink:d=0.55:a=0.5",
@@ -313,10 +314,20 @@ SFX_SPECS = {
     "pop": ["-f", "lavfi", "-i", "aevalsrc='0.7*sin(2*PI*(520+900*exp(-t*28))*t)*exp(-t*16)':d=0.28:s=44100"],
     "ding": ["-f", "lavfi", "-i",
              "aevalsrc='0.45*sin(2*PI*1318.5*t)*exp(-t*5)+0.25*sin(2*PI*2637*t)*exp(-t*7)+0.15*sin(2*PI*1975.5*t)*exp(-t*6)':d=1.1:s=44100"],
+    "ice_clink": ["-f", "lavfi", "-i", "anoisesrc=color=white:d=0.38:a=0.6",
+                  "-f", "lavfi", "-i", "aevalsrc='(0.35*sin(2*PI*2450*t)+0.18*sin(2*PI*3260*t))*exp(-t*32)':d=0.38:s=44100",
+                  "-filter_complex", "[0:a]highpass=f=500,lowpass=f=3500,afade=t=out:st=0.015:d=0.25:curve=exp[n];[n][1:a]amix=inputs=2:normalize=0"],
+    "splash": ["-f", "lavfi", "-i", "anoisesrc=color=pink:d=0.46:a=0.85",
+               "-af", "highpass=f=300,lowpass=f=3200,afade=t=in:d=0.025,afade=t=out:st=0.06:d=0.39:curve=exp,volume=1.8"],
+    "glass_lift": ["-f", "lavfi", "-i",
+                   "aevalsrc='(0.44*sin(2*PI*260*t)+0.21*sin(2*PI*920*t)+0.14*sin(2*PI*2050*t))*exp(-t*33)':d=0.24:s=44100"],
 }
 
 
 def sfx_path(name: str) -> Path:
+    recording = RECORDED_SFX_DIR / f"{name}.wav"
+    if recording.is_file():
+        return recording
     out = SFX_DIR / f"{name}.wav"
     if not out.exists():
         SFX_DIR.mkdir(parents=True, exist_ok=True)
