@@ -243,6 +243,7 @@ class Worker:
             shot_snapshot = Shot(title=shot.title, recipe=shot.recipe, visual_description_zh=shot.visual_description_zh)
             proj = db.get(Project, t.project_id)
             anchors = (proj.brief.visual_features or "") if proj and proj.brief else ""
+            product_name = proj.brief.name if proj.brief else ""
             template_id = (t.params or {}).get("template_id", proj.template_id)
             pack = shot_recipes.pack_for(proj.brief)
         # A recovered task can reuse fully written candidates from before the restart.
@@ -251,7 +252,7 @@ class Worker:
         if refs and pending:
             prepared, studio = await product_photo.prepare(
                 provider, refs[0], ratio=ctx["aspect_ratio"], template_id=template_id, pack=pack,
-                lighting=style.get("lighting", ""), anchors=anchors,
+                lighting=style.get("lighting", ""), anchors=anchors, name=product_name,
             )
             with session_scope() as db:
                 t = db.get(GenerationTask, task_id)

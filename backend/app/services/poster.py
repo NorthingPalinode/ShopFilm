@@ -11,7 +11,7 @@ from ..framing import LANDSCAPE, PORTRAIT
 from .fonts import balanced_wrap, font, serif_font
 from .media import short_hash
 
-COVER_VERSION = 6
+COVER_VERSION = 7
 SIZES = {PORTRAIT: (1080, 1920), "3:4": (1080, 1440), LANDSCAPE: (1920, 1080)}
 INK = (47, 32, 25)
 IVORY = (255, 249, 227)
@@ -46,7 +46,7 @@ def compose(
     image = ImageOps.fit(photo, (w, h), Image.Resampling.LANCZOS, centering=(0.5, 0.28 if ratio == "3:4" else 0.5))
     draw = ImageDraw.Draw(image, "RGBA")
     x = round(w * 0.102) if wide else w // 2
-    y = round(h * (0.208 if wide else 0.068 if ratio == "3:4" else 0.105))
+    y = round(h * (0.208 if wide else 0.055 if ratio == "3:4" else 0.092))
     width = round(w * (0.40 if wide else 0.83))
     left = x if wide else x - width // 2
     anchor = "lt" if wide else "mt"
@@ -65,8 +65,8 @@ def compose(
         return top
 
     if theme and theme != headline:
-        y = line(theme, 164 if wide else 130 if ratio == "3:4" else 146, y) + 13
-    y = line(headline, 124 if wide else 98 if ratio == "3:4" else 112, y, rows=1 if len(headline) <= 8 else 2)
+        y = line(theme, 164 if wide else 118 if ratio == "3:4" else 136, y) + 13
+    y = line(headline, 124 if wide else 94 if ratio == "3:4" else 105, y, rows=1 if len(headline) <= 8 else 2)
     if wide and offer:
         y = line(offer, 35, y + 13, serif=False)
     if not wide and offer:

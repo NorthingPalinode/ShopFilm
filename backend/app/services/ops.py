@@ -907,8 +907,10 @@ async def publish_pack(db: Session, p: Project) -> dict:
     brief = p.brief
     images = product_images(db, p)
     raw_product = abs_path(images[0]) if images else None
+    if raw_product is not None and not raw_product.is_file():
+        raw_product = None
     hero = publish.cover_source(db, shots)
-    source = raw_product if raw_product and raw_product.is_file() else hero
+    source = raw_product or hero
     template = templates.find(p.template_id)
     theme = template["title"].split(" · ", 1)[0] if template and not template["mine"] else CAMPAIGN_GOALS.get(p.campaign_goal, "")
     wide = p.aspect_ratio == LANDSCAPE
@@ -924,20 +926,30 @@ async def publish_pack(db: Session, p: Project) -> dict:
     if source:
         image_provider = get_image_provider()
         style = (concept.style_bible or {}).get("lighting", "")
+        pack_type = shot_recipes.pack_for(brief)
+        prepared = source
+        studio_photo = not raw_product
+        if raw_product:
+            async with worker.image_sem:
+                prepared, studio_photo = await product_photo.prepare(
+                    image_provider, raw_product, ratio=p.aspect_ratio, template_id=p.template_id, pack=pack_type,
+                    lighting=style, anchors=brief.visual_features, name=brief.name, retry_studio=True,
+                )
 
         async def generate_art(ratio):
             async with worker.image_sem:
                 return await product_photo.cover_art(
-                    image_provider, source, ratio=ratio, template_id=p.template_id, pack=shot_recipes.pack_for(brief),
+                    image_provider, prepared, ratio=ratio, template_id=p.template_id, pack=pack_type,
                     lighting=style, anchors=brief.visual_features, has_shop=bool(shop_name or details),
+                    name=brief.name, original=source,
                 )
 
         ratios = [ratio for _, ratio in publish.PLATFORMS.values()]
         if wide:
             ratios.append(LANDSCAPE)
         artworks = await asyncio.gather(*(generate_art(ratio) for ratio in ratios))
-        cover_fallback = image_provider.supports_references and None in artworks
-        sources = {ratio: artwork or hero or source for ratio, artwork in zip(ratios, artworks)}
+        cover_fallback = image_provider.supports_references and (not studio_photo or None in artworks)
+        sources = {ratio: artwork or (prepared if studio_photo else hero or prepared) for ratio, artwork in zip(ratios, artworks)}
         headline = brief.name if brief.name and not publish._issues(brief.name, brief) else "小店上新"
         if publish._issues(theme, brief):
             theme = ""
