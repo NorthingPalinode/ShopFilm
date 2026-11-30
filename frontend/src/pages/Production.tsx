@@ -188,7 +188,7 @@ function FinishedFilm({ data, preview, saved }: { data: ProjectState; preview: J
   const { project, shots } = data;
   const navigate = useNavigate();
   const client = useQueryClient();
-  const reuse = useMutation({ mutationFn: () => api.reuseProject(project.id), onSuccess: ({ id }) => navigate(`/?reuse=${id}`), onError: (error) => toast(errMsg(error)) });
+  const reuse = useMutation({ mutationFn: () => api.reuseProject(project.id), onSuccess: ({ id }) => navigate(`/create?reuse=${id}`), onError: (error) => toast(errMsg(error)) });
   const save = useMutation({ mutationFn: () => api.saveTemplate(project.id), onSuccess: () => { void client.invalidateQueries({ queryKey: ["templates"] }); toast("已存为我的模板", "info"); }, onError: (error) => toast(errMsg(error)) });
   const refresh = useProjectAction(project.id, () => api.preview(project.id));
   const updating = refresh.isPending || data.preview?.status === "pending" || data.preview?.status === "rendering";

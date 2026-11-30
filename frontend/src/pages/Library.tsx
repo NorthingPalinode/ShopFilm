@@ -89,7 +89,7 @@ export default function Library() {
 
   function useTemplate(tpl: FilmTemplate) {
     setOpenTemplate(null);
-    navigate(`/?template=${encodeURIComponent(tpl.id)}`);
+    navigate(`/create?template=${encodeURIComponent(tpl.id)}`);
   }
 
   const filteredTemplates = (templatesQ.data ?? []).filter((item) => {
@@ -131,7 +131,7 @@ export default function Library() {
                 </button>
               ))}
             </div>
-            <small className="text-xs text-muted">点击卡片可预览结构，并一键套用到创作台</small>
+            <small className="text-xs text-muted">点击卡片预览分镜，再用模板创建视频</small>
           </div>
           {templatesQ.isPending && <p className="studio-message"><Spinner /> 正在加载模板…</p>}
           {templatesQ.isError && (

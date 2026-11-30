@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Film, Layers, LayoutGrid, SlidersHorizontal, Store } from "lucide-react";
+import { ChevronRight, CirclePlus, Film, House, Layers, SlidersHorizontal, Store } from "lucide-react";
 import { Suspense, useEffect, useState, type CSSProperties } from "react";
 import { Link, matchPath, Outlet, useLocation } from "react-router-dom";
 import { api } from "../lib/api";
@@ -9,7 +9,8 @@ import { ModelSettingsModal } from "./ModelSettingsModal";
 import { Spinner } from "./ui";
 
 const NAV_ITEMS = [
-  { to: "/", label: "创作台", icon: LayoutGrid, paths: ["/"] },
+  { to: "/", label: "首页", icon: House, paths: ["/"] },
+  { to: "/create", label: "创建视频", icon: CirclePlus, paths: ["/create"] },
   { to: "/library", label: "素材模板库", icon: Layers, paths: ["/library", "/templates/:id"] },
   { to: "/works", label: "我的作品", icon: Film, paths: ["/works", "/p/:id", "/film/:id"] },
   { to: "/shop", label: "店铺资料", icon: Store, paths: ["/shop"] },
@@ -36,10 +37,9 @@ export default function AppShell() {
   );
   const videoModel = currentVideo?.is_mock ? null : currentVideo?.label;
   const shopName = shop.data?.name?.trim();
-  const shopColor = shop.data?.brand_color || "#8F4431";
 
   return (
-    <div className="studio-shell">
+    <div className={pathname === "/" ? "studio-shell studio-shell-home" : "studio-shell"}>
       <header className="studio-rail">
         <div className="studio-rail-top">
           <Brand />
@@ -113,25 +113,6 @@ export default function AppShell() {
             <ChevronRight className="size-4 text-muted" />
           </button>
 
-          <Link to="/shop" className="studio-rail-shop" title={shopName || "完善店铺资料"}>
-            <span className="studio-rail-avatar" style={!shop.data?.logo_url ? { background: shopName ? shopColor : undefined } : undefined}>
-              {shop.data?.logo_url ? (
-                <img src={shop.data.logo_url} alt="" />
-              ) : shopName ? (
-                <span>{shopName.slice(0, 1)}</span>
-              ) : (
-                <Store className="size-4 text-muted" />
-              )}
-            </span>
-            <span className="min-w-0 flex-1">
-              <b className="block truncate">{shopName || "完善店铺资料"}</b>
-              <small className="block truncate">
-                {shopName
-                  ? (shop.data?.auto_end_card ? "门店片尾卡已开启" : "点击管理招牌与片尾")
-                  : "设置店名与门店片尾"}
-              </small>
-            </span>
-          </Link>
         </div>
       </header>
       <div className="min-w-0">

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { HashRouter, Route, Routes } from "react-router-dom";
 import { Toaster } from "./components/ui";
 import AppShell from "./components/AppShell";
+import Create from "./pages/Create";
 import Home from "./pages/Home";
 import Library from "./pages/Library";
 import Shop from "./pages/Shop";
@@ -23,6 +24,7 @@ createRoot(document.getElementById("root")!).render(
         <Routes>
           <Route element={<AppShell />}>
             <Route path="/" element={<Home />} />
+            <Route path="/create" element={<Create />} />
             <Route path="/library" element={<Library />} />
             <Route path="/works" element={<Works />} />
             <Route path="/shop" element={<Shop />} />

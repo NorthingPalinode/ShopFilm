@@ -1,60 +1,49 @@
-import { Pause, Play, Volume2, VolumeX } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowRight, Play, Sparkles, X } from "lucide-react";
+import { useRef } from "react";
+import { Link } from "react-router-dom";
 
 export function HomeShowcase() {
+  const dialog = useRef<HTMLDialogElement>(null);
   const player = useRef<HTMLVideoElement>(null);
-  const [playing, setPlaying] = useState(false);
-  const [muted, setMuted] = useState(true);
 
-  useEffect(() => {
-    const video = player.current;
-    if (!video) return;
-    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const syncMotion = () => {
-      if (preference.matches) video.pause();
-      else void video.play().catch(() => {});
-    };
-    syncMotion();
-    preference.addEventListener("change", syncMotion);
-    return () => preference.removeEventListener("change", syncMotion);
-  }, []);
+  function playSample() {
+    dialog.current?.showModal();
+    void player.current?.play().catch(() => {});
+  }
 
   return (
-    <section className="home-hero" aria-labelledby="home-headline">
-      <div className="home-hero-copy">
-        <h1 id="home-headline">把今天的上新，<br />拍给街坊看。</h1>
-        <p>一张商品照片，一句话，<br className="home-mobile-break" />就能拍一条宣传短片。</p>
-      </div>
-      <figure className="home-showcase" aria-label="冰抹茶拿铁样片">
-        <span className="home-sample-label">样片</span>
-        <div className="home-phone">
-          <video
-            ref={player}
-            src="/home/matcha-showcase.mp4"
-            poster="/home/matcha-poster.jpg"
-            aria-label="冰抹茶拿铁样片"
-            preload="metadata"
-            muted
-            loop
-            playsInline
-            onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
-            onVolumeChange={(event) => setMuted(event.currentTarget.muted)}
-          />
-          <div className="home-player-buttons">
-            <button type="button" aria-label={playing ? "暂停样片" : "播放样片"} onClick={() => {
-              const video = player.current;
-              if (!video) return;
-              if (video.paused) void video.play().catch(() => {});
-              else video.pause();
-            }}>{playing ? <Pause /> : <Play />}</button>
-            <button type="button" aria-label={muted ? "打开样片声音" : "静音样片"} onClick={() => {
-              if (player.current) player.current.muted = !player.current.muted;
-            }}>{muted ? <VolumeX /> : <Volume2 />}</button>
-          </div>
+    <section className="dashboard-hero" aria-labelledby="dashboard-headline">
+      <div className="dashboard-hero-copy">
+        <div className="dashboard-hero-brand"><span>ShopFilm AI</span><span aria-hidden="true">·</span><span>小店导演</span></div>
+        <h1 id="dashboard-headline">好商品，<span>值得一支<em>好视频</em></span></h1>
+        <p><span>上传一张商品照，说一句宣传需求。</span><span>为新品、门店和活动拍一支短片。</span></p>
+        <div className="dashboard-hero-actions">
+          <Link to="/create" className="studio-primary-link">
+            <Sparkles aria-hidden="true" /> 开始创作 <ArrowRight aria-hidden="true" />
+          </Link>
+          <button type="button" className="dashboard-demo-link" onClick={playSample}>
+            <Play aria-hidden="true" /> 观看样片
+          </button>
         </div>
-        <figcaption className="home-sample-caption"><strong>冰抹茶拿铁</strong><span>20 秒 · 竖屏</span></figcaption>
-      </figure>
+      </div>
+
+      <div className="dashboard-showcase">
+        <img src="/home/cafe-counter.webp" alt="" fetchPriority="high" width={1440} height={810} />
+        <button type="button" className="dashboard-showcase-caption" onClick={playSample} aria-label="播放冰抹茶拿铁样片">
+          <span className="dashboard-showcase-play"><Play aria-hidden="true" /></span>
+          <span><strong>小店宣传片样片</strong><small>冰抹茶拿铁 · 竖屏</small></span>
+          <span className="dashboard-showcase-duration">0:20</span>
+        </button>
+      </div>
+
+      <dialog ref={dialog} className="dashboard-sample-dialog" aria-labelledby="dashboard-sample-title" onClose={() => player.current?.pause()}>
+        <div className="dashboard-sample-head">
+          <h2 id="dashboard-sample-title">冰抹茶拿铁样片</h2>
+          <button type="button" aria-label="关闭样片" onClick={() => dialog.current?.close()}><X aria-hidden="true" /></button>
+        </div>
+        <video ref={player} controls playsInline preload="none" poster="/home/matcha-poster.jpg"
+          aria-label="冰抹茶拿铁样片" src="/home/matcha-showcase.mp4" />
+      </dialog>
     </section>
   );
 }

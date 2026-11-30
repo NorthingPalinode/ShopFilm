@@ -1,5 +1,6 @@
 import { Clapperboard, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import type { JournalEntry, ProjectState } from "../lib/types";
 import { JournalList } from "./DirectorJournal";
@@ -31,7 +32,7 @@ export function DemoReplay({ open, onClose }: { open: boolean; onClose: () => vo
             return;
           }
         }
-        if (alive) setError("还没有完整走完的作品。先用「一键体验」或「一键导演」拍一支，再来回放。");
+        if (alive) setError("还没有完整走完的作品。先创建一支视频，拍完后再来回放。");
       } catch (e) {
         if (alive) setError(String(e));
       }
@@ -86,9 +87,9 @@ export function DemoReplay({ open, onClose }: { open: boolean; onClose: () => vo
               <Button size="sm" variant="ghost" onClick={() => setShown(entries.length)} disabled={done}>
                 跳到成片
               </Button>
-              <Button size="sm" variant="outline" className="ml-auto" onClick={() => (window.location.href = `/p/${proj.project.id}?step=5`)}>
+              <Link className="studio-primary-link ml-auto text-sm" to={`/p/${proj.project.id}?step=5`}>
                 打开这个项目
-              </Button>
+              </Link>
             </div>
           )}
         </div>

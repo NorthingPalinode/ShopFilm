@@ -10,9 +10,9 @@ export default function TemplateDetail() {
   const catalog = useQuery({ queryKey: ["templates"], queryFn: api.templates });
   const template = catalog.data?.find((item) => item.id === id);
   return <main className="app-width pb-18">
-    <Link to="/" className="studio-back"><ArrowLeft className="size-4" /> 返回创作台</Link>
+    <Link to="/library" className="studio-back"><ArrowLeft className="size-4" /> 返回素材模板库</Link>
     {template ? <TemplatePreview template={template}>
-      <Link to={`/?template=${encodeURIComponent(template.id)}`} className="studio-primary-link">
+      <Link to={`/create?template=${encodeURIComponent(template.id)}`} className="studio-primary-link">
         用这个模板 <ArrowRight className="size-4" />
       </Link>
     </TemplatePreview> : catalog.isPending

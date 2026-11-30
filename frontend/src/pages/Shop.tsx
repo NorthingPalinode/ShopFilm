@@ -68,7 +68,7 @@ function ShopForm({ initial }: { initial: ShopProfile & { end_card_seconds?: num
           </label>
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" loading={save.isPending} disabled={upload.isPending || (profile.auto_end_card && !profile.name.trim())}>保存</Button>
-            <Link className="text-sm text-secondary underline" to="/">返回创作台</Link>
+            <Link className="text-sm text-secondary underline" to="/">返回首页</Link>
           </div>
         </form>
       </Card>

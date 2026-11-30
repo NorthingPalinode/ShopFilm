@@ -52,7 +52,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 .scrollbar-thin { scrollbar-width: thin; scrollbar-color: var(--color-strong) transparent; }
 .app-width { width: 100%; max-width: 1410px; margin-inline: auto; padding-inline: clamp(16px, 2.3vw, 32px); }
 .studio-shell {
-  --studio-rail-width: 182px;
+  --studio-rail-width: clamp(204px, 13.64vw, 228px);
   --studio-rail-bg: #f6ede0;
   --studio-canvas: #f8f1e6;
   --studio-border: #e8d9c7;
@@ -132,19 +132,6 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
   display: grid; place-items: center; width: 30px; height: 30px; flex: none;
   border-radius: var(--radius-sm); background: var(--color-subtle); color: var(--color-coffee);
 }
-.studio-rail-shop {
-  display: flex; align-items: center; gap: 9px; padding: 9px;
-  border: 1px solid var(--color-border-warm); border-radius: var(--radius-md);
-  background: var(--color-canvas); font-size: 13px; transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
-}
-.studio-rail-shop:hover { background: var(--color-accent-soft); border-color: var(--color-strong); }
-.studio-rail-shop b { font-weight: 700; color: var(--color-ink); line-height: 1.25; }
-.studio-rail-shop small { margin-top: 2px; color: var(--color-muted); font-size: 11px; line-height: 1.3; }
-.studio-rail-avatar {
-  display: grid; place-items: center; width: 32px; height: 32px; flex: none; overflow: hidden;
-  border-radius: var(--radius-md); background: var(--color-subtle); color: var(--color-on-coffee); font-size: 13px; font-weight: 800;
-}
-.studio-rail-avatar img { width: 100%; height: 100%; object-fit: cover; }
 .studio-page-title {
   display: flex; align-items: center; min-height: 59px; margin-bottom: 20px;
   border-bottom: 1px solid var(--studio-border); color: var(--color-secondary); font-size: 13px; font-weight: 700;
@@ -342,17 +329,20 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 }
 @media (max-width: 830px) {
   .studio-shell { display: block; }
-  .studio-rail { position: static; height: auto; overflow: visible; align-items: start; gap: 6px; padding: 8px 13px 0; border-right: 0; border-bottom: 1px solid var(--studio-border); }
+  .studio-rail { position: static; height: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto; overflow: visible; align-items: center; gap: 6px; padding: 8px 13px 0; border-right: 0; border-bottom: 1px solid var(--studio-border); }
   .studio-rail-top { display: contents; }
-  .studio-nav { --studio-nav-row: 38px; --studio-nav-gap: 3px; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; margin-top: 0; padding: 0; }
+  .studio-nav { --studio-nav-row: 40px; --studio-nav-gap: 3px; grid-column: 1 / -1; grid-row: 2; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; margin-top: 0; padding: 0; }
   .studio-nav-indicator {
-    inset: auto auto 0 0; width: calc((100% - 3 * var(--studio-nav-gap)) / 4); height: 3px;
+    inset: auto auto 0 0; width: calc((100% - 4 * var(--studio-nav-gap)) / 5); height: 3px;
     transform: translateX(calc(var(--active-row) * (100% + var(--studio-nav-gap))));
   }
   .studio-nav-indicator::before { width: 22px; height: 2px; }
   .studio-nav a { justify-content: center; gap: 4px; padding: 0 2px 2px; font-size: 12px; }
   .studio-nav svg { width: 13px; height: 13px; }
-  .studio-rail-recent, .studio-rail-footer, .studio-nav-count { display: none; }
+  .studio-rail-recent, .studio-nav-count { display: none; }
+  .studio-rail-footer { grid-column: 2; grid-row: 1; margin-top: 0; padding: 0; border: 0; }
+  .studio-rail-model { min-height: 42px; gap: 5px; padding: 4px 8px 4px 4px; }
+  .studio-rail-model .studio-rail-status, .studio-rail-model > svg { display: none; }
   .studio-template-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
 }
 @media (max-width: 767px) {
@@ -370,8 +360,9 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
   .studio-rail-top > a { gap: 6px; }
   .studio-rail-top > a svg { width: 30px; height: 30px; }
 }
-@media (max-width: 370px) {
-  .studio-nav svg { display: none; }
+@media (max-width: 520px) {
+  .studio-nav { --studio-nav-row: 46px; }
+  .studio-nav a { flex-direction: column; gap: 2px; font-size: 11px; }
 }
 @media (max-width: 650px) {
   .page-head { padding: 17px 0 12px; }
