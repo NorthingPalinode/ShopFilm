@@ -40,7 +40,7 @@ os.environ["MOCK_VIDEO_DELAY_SEC"] = "0"
 from app.db import Base, engine, session_scope
 from app.main import app
 from app.models import CreativeBrief, GenerationTask, MediaAsset, now
-from app.services import critic, director, ops, render, shop, shot_recipes, templates, video_qc
+from app.services import critic, director, ops, render, shop, shot_recipes, subtitles, templates, video_qc
 from app.services.bootstrap_assets import SFX_SPECS, sfx_path
 from app.services.media import probe, run_ffmpeg
 from app.services.model_registry import ModelProfile
@@ -73,6 +73,41 @@ def photo_bytes() -> bytes:
 class DrinkChecks(unittest.TestCase):
     ffprobe = "ffprobe"
     export_to: Path | None = None
+
+    def test_subtitle_word_breaks_and_karaoke_timing(self):
+        examples = [
+            ("你看这杯顶上的奶泡和挂壁黑糖，纹路很自然。", "挂壁"),
+            ("新品刚刚上架今天只要18 元，欢迎进店试喝。", "18 元"),
+            ("新品刚刚上架今天只要22元，欢迎进店试喝。", "22元"),
+        ]
+        for text, intact in examples:
+            for size in (86, 92, 96):
+                pages = subtitles._pages(text, [], size)
+                f = subtitles.font(round(size * 0.70), "black")
+                with self.subTest(text=text, size=size):
+                    self.assertTrue(any(intact in page for _, _, page in pages))
+                    for _, _, page in pages:
+                        self.assertLessEqual(len(page.splitlines()), 2)
+                        self.assertTrue(all(f.getlength(line) <= subtitles.LINE_WIDTH for line in page.splitlines()))
+        text = "今天新品价格确实是 22 元，第二杯半价，欢迎带朋友到拾光咖啡一起喝。"
+        words = [[ch, 0.12 + i * 0.173, 0.12 + (i + 1) * 0.173]
+                 for i, ch in enumerate(subtitles.norm_chars(text))]
+        line = subtitles.SubLine(0.04, 8.0, text, words, ["第二杯半价"])
+        events = [event.split(",", 9) for event in subtitles.build_ass([line]).splitlines()
+                  if event.startswith("Dialogue:")]
+        pages = subtitles._pages(text, line.keywords, 92)
+        times = subtitles.char_times(text, words)
+        self.assertGreater(len(events), 1)
+        self.assertEqual(len(events), len(pages))
+        for index, ((first, last, page), event) in enumerate(zip(pages, events)):
+            start = line.start if index == 0 else times[first + int(text[first] == " ")][0]
+            self.assertEqual(event[1], subtitles._ts(start))
+            if index:
+                self.assertEqual(events[index - 1][2], event[1])
+            durations = re.findall(r"\\kf?(\d+)", event[-1])
+            self.assertEqual(sum(map(int, durations)), round(times[last - 1][1] * 100) - round(start * 100))
+            if "第二杯半价" in page:
+                self.assertIn(r"\t(", event[-1])
 
     def test_milk_tea_coverage_and_hand_keyframe(self):
         b = brief("黑糖珍珠鲜奶", "透明杯顶有冰块，黑糖挂杯，杯底有熟珍珠")
