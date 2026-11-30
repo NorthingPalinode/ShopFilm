@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _defaults = {"drink": "new-light", "dessert": "cake-details", "generic": "retail"}
 _ART_VERSION = "studio-photography-v5"
+_WIDE_COVER_VERSION = "wide-cover-v2"
 PhotoRatio = Literal["9:16", "16:9", "3:4"]
 
 _CAMPUS_DIRECTION = (
@@ -73,9 +74,13 @@ def _prompt(
     name: str, coffee_studio: bool,
 ) -> tuple[str, str]:
     if cover and ratio == LANDSCAPE:
+        footer = "左侧空景的下缘也保持柔和暗调。" if has_shop else ""
         layout = (
-            "把完整商品放在右侧，中心在画面约宽度 70% 处，商品占画面高度约 75–84%，从杯口到杯底都在框内。"
-            "左侧宽度约 9–49%、高度 19–64% 是自然的空景。保持同一场景的绿色或中深色柔焦背景，没有醒目的前景物体。"
+            "横幅实拍构图。把整个商品（含原有吸管和装饰）放在右侧，中心约在画面宽度 72%，"
+            "占画面高度约四分之三，商品最上端和底部均有呼吸空间，主体不进入左半幅。"
+            "左侧宽度 8–51%、高度 16–68% 只拍到同一场景中低对比、均匀的中深色自然柔焦远景。"
+            "这片空景里没有窗户、日照光斑、发亮的桌面或穿过空景的桌沿。"
+            f"主光只提亮商品和右侧桌面，左侧柔焦前景只在角落出现。{footer}"
         )
     elif cover:
         footer = "画面最下方留一条自然略暗的桌面给店铺小字。" if has_shop else ""
@@ -133,15 +138,22 @@ async def _photograph(
                "purpose": "cover_art" if cover else "product_photo", "template": template["id"]}
         if ratio == "3:4":
             ctx.update(requested_size="1728x2304", output_size=(1080, 1440))
-        await provider.generate(prompt, [source, style_detail] if art else [source], candidate, ctx)
-        if not critic.readable_keyframe(candidate):
-            return False
-        review = await critic.review_studio_photo(original or source, candidate, intent, anchors)
-        if review is not None and not (review.product_matches and review.clean_artwork and review.composition_ok):
+        references = [source, style_detail] if art else [source]
+        retry_wide = cover and ratio == LANDSCAPE
+        for attempt in range(2 if retry_wide else 1):
+            await provider.generate(prompt, references, candidate, ctx)
+            if not critic.readable_keyframe(candidate):
+                return False
+            review = await critic.review_studio_photo(original or source, candidate, intent, anchors)
+            if review is None or (review.product_matches and review.clean_artwork and review.composition_ok):
+                candidate.replace(out)
+                return True
             log.info("Rejected %s for %s: %s", "cover art" if cover else "product photo", template["id"], review.summary)
-            return False
-        candidate.replace(out)
-        return True
+            if attempt or not (retry_wide and review.product_matches):
+                return False
+            candidate.unlink()
+            prompt += "重新取景：只交付相机直出的纯摄影画面，右侧商品完整，左侧只保留均匀失焦的空景。"
+        return False
     except Exception:  # noqa: BLE001 — the original photo/hero frame remains usable
         log.warning("Image model did not deliver %s", "cover art" if cover else "a styled product photo", exc_info=True)
         return False
@@ -199,7 +211,8 @@ async def cover_art(
     if coffee_studio:
         art = None
     style = lighting or template["style_bible"]["lighting"]
-    key = _photo_key(provider, source, ratio, template, style, "cover", name, anchors, has_shop, coffee_studio)
+    cover_version = _WIDE_COVER_VERSION if ratio == LANDSCAPE else "cover"
+    key = _photo_key(provider, source, ratio, template, style, cover_version, name, anchors, has_shop, coffee_studio)
     out = STORAGE_DIR / "cache" / "poster_art" / f"{key}.png"
     async with _locks.setdefault(f"poster_{key}", asyncio.Lock()):
         if critic.readable_keyframe(out):
