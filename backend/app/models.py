@@ -6,6 +6,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .config import MAX_SHOT_SECONDS, MIN_SHOT_SECONDS
 from .db import Base
+from .framing import AspectRatio, PORTRAIT
 
 
 def new_id() -> str:
@@ -26,11 +27,13 @@ def iso(dt: datetime | None) -> str | None:
 class Project(Base):
     __tablename__ = "projects"
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    guest_session: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     title: Mapped[str] = mapped_column(String, default="未命名项目")
     # input | concept | storyboard | generating | editing | exported
     stage: Mapped[str] = mapped_column(String, default="input")
     platform: Mapped[str] = mapped_column(String, default="xiaohongshu")
     campaign_goal: Mapped[str] = mapped_column(String, default="new_launch")
+    aspect_ratio: Mapped[AspectRatio] = mapped_column(String, default=PORTRAIT)
     selected_concept_id: Mapped[str | None] = mapped_column(String, nullable=True)
     target_shot_count: Mapped[int] = mapped_column(Integer, default=4)
     video_profile_id: Mapped[str | None] = mapped_column(String, nullable=True)

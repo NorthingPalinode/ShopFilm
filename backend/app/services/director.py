@@ -12,6 +12,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from ..config import SEED_DIR
+from ..framing import AspectRatio, PORTRAIT, framing_label
 from . import shot_recipes, templates
 from .providers import get_llm_profile
 from .providers.llm import llm_json
@@ -195,6 +196,7 @@ def _use_real_llm() -> bool:
 
 FACT_RULES = (
     "【硬性规则】只允许引用“锁定商品事实”中的价格与优惠；不得编造其他价格、折扣、功效、销量；"
+    "店名只能使用商品事实里提供的 shop_name，未提供时用“店里”等泛称，不得编造店名或沿用示例里的名称；"
     "不得使用广告法极限词（最好/最佳/第一/顶级/极致/唯一/全网最低等）；画面提示词中禁止出现文字、字幕、Logo。"
 )
 
@@ -221,11 +223,19 @@ async def expand_narration(brief, rows: list[dict]) -> dict[str, str]:
     return result.lines
 
 
+def _remove_unconfirmed_demo_shop(text: str, brief) -> str:
+    demo_shop = DEMO["brief"]["shop_name"]
+    if (brief.shop_name or "").strip() == demo_shop:
+        return text
+    return text.replace(f"路过{demo_shop}", "路过这里").replace(demo_shop, "这家小店")
+
+
 def valid_narration_expansion(original: str, candidate: str, brief, limit: int) -> bool:
     base, revised = spoken_chars(original), spoken_chars(candidate)
     if not (base in revised and len(revised) > len(base) and len(revised) <= limit and len(candidate) <= NARRATION_LIMIT):
         return False
-    if find_extreme_words(candidate) or fact_issues(candidate, brief.price_text, brief.promo_text):
+    if (_remove_unconfirmed_demo_shop(candidate, brief) != candidate
+            or find_extreme_words(candidate) or fact_issues(candidate, brief.price_text, brief.promo_text)):
         return False
     # Preserve all numbers and offers already stated in the line, including their occurrence count.
     numbers = r"\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+(?=\s*[元块折])"
@@ -249,13 +259,13 @@ _LIQUID_CHANGE_RE = re.compile(r"搅|混合|交融|融合|调匀|均匀|注入|�
 
 # ================================================================ analyze
 async def analyze(raw_prompt: str, images: list[Path]) -> tuple[dict, dict]:
-    """Returns (fields, field_sources). Price/promo come ONLY from raw_prompt."""
+    """Return fields and sources. Shop name, price and promotion must come from the supplied text."""
     if _use_real_llm():
         out = await llm_json(
             AnalyzeOut,
             "你是小店商品资料整理助手。结合商家上传的商品图片和一句话需求，提取结构化商品资料。只输出 JSON。",
             f"商家一句话需求：{raw_prompt}\n"
-            "请输出 JSON：{\"shop_name\":店名(没有则空),\"name\":商品名,\"category\":品类,"
+            "请输出 JSON：{\"shop_name\":原话里明确写出的店名(没有则空),\"name\":商品名,\"category\":品类,"
             "\"selling_points\":[3个以内的卖点，口语化、不夸大],\"ingredients\":[配料],"
             "\"visual_features\":从图片中看到的外观特征}。不要输出价格和优惠。\n"
             "visual_features 是后续所有画面生成与质检的外观标准，必须严格依据图片、不能按商品名想当然：\n"
@@ -269,12 +279,14 @@ async def analyze(raw_prompt: str, images: list[Path]) -> tuple[dict, dict]:
         fields = out.model_dump()
     else:
         fields = _mock_analyze(raw_prompt)
+    shop_name = fields["shop_name"].strip()
+    fields["shop_name"] = shop_name if shop_name and shop_name in raw_prompt else ""
     fields["price_text"] = extract_price(raw_prompt)
     fields["promo_text"] = extract_promo(raw_prompt)
     sources = {
         "name": "user_text" if fields["name"] and fields["name"] in raw_prompt else ("image" if images else "inferred"),
         "category": "inferred",
-        "shop_name": "user_text" if fields.get("shop_name") and fields["shop_name"] in raw_prompt else "inferred",
+        "shop_name": "user_text" if fields["shop_name"] else "missing",
         "price_text": "user_text" if fields["price_text"] else "missing",
         "promo_text": "user_text" if fields["promo_text"] else "missing",
         "selling_points": "inferred",
@@ -302,7 +314,8 @@ def _mock_analyze(raw: str) -> dict:
 
 
 # ================================================================ concepts
-async def generate_concepts(brief, platform: str, refine: str = "", previous: list | None = None, campaign_goal: str = "") -> list[dict]:
+async def generate_concepts(brief, platform: str, refine: str = "", previous: list | None = None, campaign_goal: str = "",
+                            *, aspect_ratio: AspectRatio = PORTRAIT) -> list[dict]:
     facts = json.dumps(brief_dict(brief), ensure_ascii=False)
     style_defaults = drink_style_defaults(brief)
     if _use_real_llm():
@@ -311,7 +324,7 @@ async def generate_concepts(brief, platform: str, refine: str = "", previous: li
             prev = "上一轮方案：" + "；".join(c.title for c in previous) + f"\n商家微调要求：{refine}\n"
         out = await llm_json(
             ConceptsOut,
-            "你是服务小店的商业短视频导演。为商家生成 3 个差异化的竖屏短视频创意方向，第 1 个为推荐方案。" + FACT_RULES,
+            f"你是服务小店的商业短视频导演。为商家生成 3 个差异化的{framing_label(aspect_ratio)}短视频创意方向，第 1 个为推荐方案。" + FACT_RULES,
             f"锁定商品事实：{facts}\n发布平台：{platform}\n宣传目标：{campaign_goal}\n{prev}"
             f"参考饮品光线与配色：{json.dumps(style_defaults, ensure_ascii=False)}。"
             "要求：总时长约 20 秒、4–5 个镜头、自然光商业摄影美学，拍出真正让人想买单的产品介绍短片感。"
@@ -439,7 +452,7 @@ async def generate_template_storyboard(brief, concept, template: dict, count: in
         )
         result = await llm_json(
             TemplateScriptOut,
-            "为抖音和小红书共用的竖屏片写逐镜口播。按给定顺序只写口播，不修改动作。"
+            "为抖音和小红书共用的短片写逐镜口播。按给定顺序只写口播，不修改动作。"
             "每镜说完整一句，结合画面和已确认的商品细节，按建议字数写成能自然接续的口播。价格与优惠只在倒数第二镜提一次，结尾邀请到店。"
             + ("按模板用途区分开业预告、试营业和正式开业。只有事实明确时才说具体日期、地址、试吃规则或活动；不编造客流。" if opening_campaign else "")
             + KAIKOU_SPOKEN_RULES + FACT_RULES,
@@ -454,7 +467,8 @@ async def generate_template_storyboard(brief, concept, template: dict, count: in
     set_zh = style.get("set") or "统一场景与道具，保持原有商品外观"
     shots = []
     for i, (role, recipe) in enumerate(plan):
-        line = clip_text(lines[i], 8 if i == 0 and short else min(NARRATION_LIMIT, target + 8))
+        line = clip_text(_remove_unconfirmed_demo_shop(lines[i], brief),
+                         8 if i == 0 and short else min(NARRATION_LIMIT, target + 8))
         if not line or fact_issues(line, brief.price_text, brief.promo_text) or find_extreme_words(line):
             line = clip_text(defaults[i], NARRATION_LIMIT)
             if fact_issues(line, brief.price_text, brief.promo_text) or find_extreme_words(line):
@@ -483,7 +497,7 @@ async def generate_template_storyboard(brief, concept, template: dict, count: in
 
 
 async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bool = True, max_duration: int = 30,
-                              *, sound_only: bool = False) -> tuple[list[dict], str]:
+                              *, sound_only: bool = False, aspect_ratio: AspectRatio = PORTRAIT) -> tuple[list[dict], str]:
     count = max(2, min(8, int(shot_count or 4)))
     recipes = shot_recipes.recipes_for(brief, has_photo, count)
     total_hint = templates.duration_for(count, max_duration)
@@ -511,7 +525,7 @@ async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bo
     if _use_real_llm():
         out = await llm_json(
             StoryboardOut,
-            f"你是商业短视频分镜导演，为抖音和小红书共用的一条竖屏产品介绍短片，把创意拆成正好 {count} 个镜头。"
+            f"你是商业短视频分镜导演，为抖音和小红书共用的{framing_label(aspect_ratio)}产品介绍短片，把创意拆成正好 {count} 个镜头。"
             + (
                 f"第 {count - 1} 镜为成品高光(hero)，第 {count} 镜为收尾(outro)，前 {count - 2} 镜为过程/工艺镜头(process)。"
                 if count >= 3
@@ -531,7 +545,7 @@ async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bo
             "每镜 narration_text（口播）与 subtitle_text（字幕）必须一致，且有口播版不要加多余的左上角贴片（overlay_badge_text 全部留空）。"
             f"每幕口播约 {target} 字（不计标点），像真实小店老板自然安利，按「生活痛点/现制钩子 → 制作工艺与分层/口感卖点 → 真实颜值与价格 → 轻松到店邀请」递进，相邻镜头自然接续。"
             "价格与优惠在全片口播里只说一次（放在成品高光镜头），且与锁定事实一致，价格用阿拉伯数字写（如“22元”）；收尾镜头会自动叠加精致价格信息卡，"
-            "所以收尾口播改成一句自然亲切的到店邀请（如“路过时光卡佩，进来喝一杯吧”）。冰块或果片落入饮品的开场钩子只安排 2 秒，口播控制在 6 字左右。")
+            "所以收尾口播改成一句自然亲切的到店邀请（如“路过的话，进来喝一杯吧”）。冰块或果片落入饮品的开场钩子只安排 2 秒，口播控制在 6 字左右。")
             + "set_zh 写全片统一的整体氛围、主光来向和材质基调（一句中文），遵循 Style Bible，允许不同镜头切换吧台/窗边/桌面等机位角度。"
             "photo_elements_zh 写画面中来自商家照片的元素，ai_elements_zh 写 AI 补充的场景或工艺元素。"
             "【镜头动作库】每个镜头必须从下面的动作库里选一个 recipe（填 id），"
@@ -576,7 +590,8 @@ async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bo
     lengths = templates.shot_durations(total_hint, roles, short)
     for i, s in enumerate(shots):
         s["duration_sec"] = lengths[i]
-        unified_line = clip_text(s.get("narration_text") or s.get("subtitle_text") or "",
+        raw_line = s.get("narration_text") or s.get("subtitle_text") or ""
+        unified_line = clip_text(_remove_unconfirmed_demo_shop(raw_line, brief),
                                  8 if i == 0 and short else min(NARRATION_LIMIT, target + 8))
         s["narration_text"] = unified_line
         s["subtitle_text"] = unified_line
@@ -717,7 +732,8 @@ def _dedupe_price_line(shots: list[dict], brief) -> None:
         return
     lim = NARRATION_LIMIT
     shop = (getattr(brief, "shop_name", "") or "").strip()
-    line = next((c for c in (f"路过{shop}，进来坐坐", "下午路过，进来坐坐", "路过来一杯") if len(c) <= lim), "路过来一杯")
+    invite = f"路过{shop}，进来坐坐" if shop else "下午路过，进来坐坐"
+    line = invite if len(invite) <= lim else "下午路过，进来坐坐"
     last["narration_text"] = last["subtitle_text"] = line
     last["overlay_badge_text"] = ""
 

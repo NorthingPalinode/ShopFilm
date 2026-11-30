@@ -14,12 +14,14 @@ from sqlalchemy.orm import Session
 from ..config import MAX_SHOT_SECONDS, MIN_SHOT_SECONDS, STORAGE_DIR
 from ..db import session_scope
 from ..models import CreativeBrief, ExportJob, GenerationTask, MediaAsset, Project, ProductBrief, Shot, iso, new_id, now
-from . import director, journal, model_registry, shop, shot_recipes, templates
+from ..framing import LANDSCAPE, PORTRAIT, compose_for_ratio, frame_size
+from . import director, journal, model_registry, poster, product_photo, shop, shot_recipes, templates
 from .bootstrap_assets import DEMO_DIR
 from .media import abs_path, fit_cover, register_asset, short_hash
-from .providers import get_tts_provider, get_video_provider
+from .providers import get_image_provider, get_tts_provider, get_video_provider
 from .providers.image import IMAGE_TEXT_REJECTION, image_request_id, image_text_rejected
 from .render import FPS, MAX_TEMPO, MAX_TOTAL, MIN_TOTAL, VOICE_LEAD, VOICE_TAIL
+from .subtitles import CAPTION_VERSION
 from .worker import active_video_asset, cached_voice, keyframe_hash, new_seed, save_voice, synthesize_voice, video_too_short, voice_tag, worker
 
 EDITABLE_SHOT_FIELDS = {
@@ -67,7 +69,9 @@ def touch(p: Project):
 
 # ================================================================ step 1
 def create_project(db: Session, title: str | None = None) -> Project:
-    p = Project(title=title or "未命名项目")
+    from ..guest_access import guest_session
+
+    p = Project(title=title or "未命名项目", guest_session=guest_session.get())
     db.add(p)
     db.flush()
     db.add(ProductBrief(project_id=p.id))
@@ -120,8 +124,9 @@ async def analyze(db: Session, p: Project, raw_prompt: str | None) -> ProductBri
     for k, v in fields.items():
         if k not in BRIEF_FIELDS:
             continue
-        if prev_sources.get(k) == "user_form" and getattr(b, k):
-            sources[k] = "user_form"
+        previous_source = prev_sources.get(k)
+        if (previous_source == "user_form" and getattr(b, k)) or (k == "shop_name" and previous_source == "user_edit"):
+            sources[k] = previous_source
             continue
         setattr(b, k, v)
     b.field_sources = sources
@@ -178,7 +183,7 @@ def _make_cover(db: Session, p: Project, concept: dict, index: int) -> MediaAsse
     imgs = product_images(db, p)
     if not imgs:
         return None
-    W, H = 540, 720
+    W, H = (960, 540) if p.aspect_ratio == LANDSCAPE else (540, 720)
     palette = (concept.get("style_bible") or {}).get("palette") or ["#F3E6D3", "#C98B3A", "#4A3222"]
     src_asset = imgs[index % len(imgs)]
     with Image.open(abs_path(src_asset)) as src:
@@ -228,7 +233,7 @@ def _make_cover(db: Session, p: Project, concept: dict, index: int) -> MediaAsse
     for i, c in enumerate(palette[:4]):  # palette dots, top-right
         x = W - 30 - i * 30
         d.ellipse([x - 11, 28, x + 11, 50], fill=_hex(c) + (255,), outline=(255, 255, 255, 255), width=2)
-    out = STORAGE_DIR / "covers" / f"{p.id}_{short_hash(concept.get('title'), palette, src_asset.id, index, 2)}.jpg"
+    out = STORAGE_DIR / "covers" / f"{p.id}_{short_hash(concept.get('title'), palette, src_asset.id, index, W, H, 2)}.jpg"
     out.parent.mkdir(parents=True, exist_ok=True)
     cover.save(out, quality=88)
     return register_asset(db, p.id, "cover", out, "pillow")
@@ -254,7 +259,7 @@ async def generate_concepts(db: Session, p: Project, refine: str = "") -> list[C
             "audio_tone": template["style_bible"]["pace"], "director_rationale": "按模板定下镜头、光线和音乐，商品信息来自事实锁。",
         }]
     else:
-        items = await director.generate_concepts(b, "抖音 + 小红书", refine, previous, CAMPAIGN_GOALS.get(p.campaign_goal, ""))
+        items = await director.generate_concepts(b, "抖音 + 小红书", refine, previous, CAMPAIGN_GOALS.get(p.campaign_goal, ""), aspect_ratio=p.aspect_ratio)
         if p.style_override:
             for item in items:
                 item["style_bible"] = p.style_override
@@ -327,7 +332,7 @@ async def generate_storyboard(db: Session, p: Project, shot_count: int | None = 
         items, set_zh = await director.generate_template_storyboard(p.brief, concept, template, count, has_photo, max_duration,
                                                                    sound_only=p.sound_only)
     else:
-        items, set_zh = await director.generate_storyboard(p.brief, concept, count, has_photo, max_duration, sound_only=p.sound_only)
+        items, set_zh = await director.generate_storyboard(p.brief, concept, count, has_photo, max_duration, sound_only=p.sound_only, aspect_ratio=p.aspect_ratio)
     if p.sound_only:
         roles = [item["shot_type"] for item in items]
         lengths = templates.shot_durations(max(max_duration, MIN_SHOT_SECONDS * len(items)), roles, False)
@@ -699,18 +704,26 @@ async def regenerate_keyframe(db: Session, shot: Shot, feedback: str, chips: lis
     return enqueue_keyframe(db, shot, feedback=label, summary=summary)
 
 
+def aspect_ratio_locked(project: Project) -> bool:
+    return project.stage not in ("input", "concept") or bool((project.autopilot or {}).get("running"))
+
+
 def enqueue_keyframe(db: Session, shot: Shot, feedback: str = "", summary: str = "", *, prompt_override: str | None = None) -> GenerationTask:
     open_t = _has_open_task(db, shot, "keyframe")
     if open_t:
         return open_t  # idempotent
     concept = db.get(CreativeBrief, shot.concept_id)
+    project = db.get(Project, shot.project_id)
+    ratio = project.aspect_ratio
+    prompt = prompt_override if prompt_override is not None else director.keyframe_prompt(shot, concept.style_bible or {}, _anchors(db, shot))
+    w, h = frame_size(ratio)
     t = GenerationTask(
         user_feedback_zh=feedback, change_summary_zh=summary,
         project_id=shot.project_id, shot_id=shot.id, task_kind="keyframe",
         version_no=_next_version(db, shot, "keyframe"),
-        prompt_used=prompt_override if prompt_override is not None else director.keyframe_prompt(shot, concept.style_bible or {}, _anchors(db, shot)),
+        prompt_used=compose_for_ratio(prompt, ratio),
         input_ref_asset_ids=[shot.ref_asset_id] if shot.ref_asset_id else [],
-        params={"size": "1080x1920"},
+        params={"size": f"{w}x{h}", "ratio": ratio, "template_id": project.template_id},
     )
     db.add(t)
     db.commit()
@@ -747,15 +760,17 @@ def enqueue_video(db: Session, shot: Shot, feedback: str = "", summary: str = ""
     t = GenerationTask(
         project_id=shot.project_id, shot_id=shot.id, task_kind="video",
         version_no=_next_version(db, shot, "video"),
-        prompt_used=director.video_prompt(shot, concept.style_bible or {}, _anchors(db, shot), feedback=feedback,
-                                         generated_seconds=generated_seconds, generate_audio=audio_requested),
+        prompt_used=compose_for_ratio(director.video_prompt(
+            shot, concept.style_bible or {}, _anchors(db, shot), feedback=feedback,
+            generated_seconds=generated_seconds, generate_audio=audio_requested,
+        ), p.aspect_ratio),
         input_keyframe_asset_id=shot.keyframe_asset_id,
         input_ref_asset_ids=[shot.ref_asset_id] if shot.ref_asset_id else [],
         seed=new_seed(), user_feedback_zh=feedback, change_summary_zh=summary,
         params={
             "duration": shot.timeline_duration, "gen_duration": generated_seconds,
             "profile_id": profile.id, "resolution": profile.extra.get("resolution"),
-            "base_prompt": shot.video_prompt, "last_frame_asset_id": last_frame_id, "ratio": "9:16",
+            "base_prompt": shot.video_prompt, "last_frame_asset_id": last_frame_id, "ratio": p.aspect_ratio,
             "audio_requested": audio_requested,
         },
     )
@@ -818,6 +833,8 @@ def render_signature(db: Session, p: Project) -> str:
     facts = [b.name, b.category, b.price_text, b.promo_text, b.shop_name, b.selling_points, launch_label(b)] if b else []
     voice = None if p.sound_only else get_tts_provider(p.voice_key, p.voice_style, p.speech_rate).cache_key
     args = [parts, facts, p.bgm_id, voice, p.use_native_audio, p.sound_only, RENDER_VERSION, OVERLAY_VERSION]
+    if p.aspect_ratio == LANDSCAPE:
+        args.append(p.aspect_ratio)
     if p.sound_only and b:
         args.append(b.selling_points)
     profile = shop.load()
@@ -850,10 +867,15 @@ def enqueue_render(db: Session, p: Project, kind: str, confirmations: dict | Non
         ExportJob.status.in_(["pending", "rendering"] + (["succeeded"] if kind == "preview" else [])),
     ).order_by(ExportJob.created_at.desc()))
     if existing:
-        if existing.status != "succeeded" or (existing.output_asset_id and abs_path(db.get(MediaAsset, existing.output_asset_id)).exists()):
+        if existing.status != "succeeded":
+            return existing
+        current_captions = p.sound_only or (existing.config_snapshot or {}).get("caption_version") == CAPTION_VERSION
+        output_path = abs_path(db.get(MediaAsset, existing.output_asset_id)) if existing.output_asset_id else None
+        if current_captions and output_path and output_path.is_file():
             return existing
     job = ExportJob(project_id=p.id, kind=kind, signature=sig, config_snapshot={
         "bgm_id": p.bgm_id,
+        "aspect_ratio": p.aspect_ratio,
         "shop_card": shop.active_card(),
         "subtitle_style": p.subtitle_style,
         "confirmations": confirmations or {},
@@ -876,13 +898,63 @@ async def publish_pack(db: Session, p: Project) -> dict:
     if not concept or not shots:
         raise HTTPException(400, "请先完成分镜")
     pid = p.id
+    profile = shop.load()
+    signature = publish_signature(db, p)
+    saved = p.publish_pack or {}
+    replace_covers = (saved.get("signature") == signature and (saved.get("cover_version") != poster.COVER_VERSION
+                      or saved.get("cover_art_fallback"))
+                      and all(key in saved for key in publish.PLATFORMS))
+    brief = p.brief
+    images = product_images(db, p)
+    raw_product = abs_path(images[0]) if images else None
+    hero = publish.cover_source(db, shots)
+    source = raw_product if raw_product and raw_product.is_file() else hero
+    template = templates.find(p.template_id)
+    theme = template["title"].split(" · ", 1)[0] if template and not template["mine"] else CAMPAIGN_GOALS.get(p.campaign_goal, "")
+    wide = p.aspect_ratio == LANDSCAPE
+    shop_name = brief.shop_name or profile["name"]
+    matching_shop = not brief.shop_name or brief.shop_name == profile["name"]
+    if matching_shop and profile["branch"]:
+        shop_name = " · ".join(filter(None, (shop_name, profile["branch"])))
+    details = " · ".join(filter(None, (profile["address"], profile["hours"]))) if matching_shop else ""
     db.commit()
-    packs = await publish.make_copy(p.brief, concept, shots, shop.load())
+    packs = {key: dict(saved[key]) for key in publish.PLATFORMS} if replace_covers else await publish.make_copy(brief, concept, shots, profile)
+    covers = {}
+    cover_fallback = False
+    if source:
+        image_provider = get_image_provider()
+        style = (concept.style_bible or {}).get("lighting", "")
+
+        async def generate_art(ratio):
+            async with worker.image_sem:
+                return await product_photo.cover_art(
+                    image_provider, source, ratio=ratio, template_id=p.template_id, pack=shot_recipes.pack_for(brief),
+                    lighting=style, anchors=brief.visual_features, has_shop=bool(shop_name or details),
+                )
+
+        ratios = [ratio for _, ratio in publish.PLATFORMS.values()]
+        if wide:
+            ratios.append(LANDSCAPE)
+        artworks = await asyncio.gather(*(generate_art(ratio) for ratio in ratios))
+        cover_fallback = image_provider.supports_references and None in artworks
+        sources = {ratio: artwork or hero or source for ratio, artwork in zip(ratios, artworks)}
+        headline = brief.name if brief.name and not publish._issues(brief.name, brief) else "小店上新"
+        if publish._issues(theme, brief):
+            theme = ""
+        price = director.price_number(brief.price_text)
+        offer = " · ".join(filter(None, (brief.promo_text, f"¥{price}" if price else "")))
+        if publish._issues(offer, brief):
+            offer = ""
+        covers = await asyncio.to_thread(poster.write_covers, sources, pid, theme, headline, offer, shop_name, details)
+    db.expire_all()
     p = get_project(db, pid)
-    for platform, pack in packs.items():
-        pack["cover_url"] = publish.make_cover(db, p, shots, pack["titles"][0], platform)
-    p.publish_pack = {**packs, "signature": publish_signature(db, p)}
-    journal.log(db, pid, 5, "publish", "已准备抖音和小红书的标题、正文、话题与各自比例的封面。",
+    if signature != publish_signature(db, p):
+        raise HTTPException(409, "作品已更新，请重新生成发布包")
+    for platform, (_, ratio) in publish.PLATFORMS.items():
+        packs[platform]["cover_url"] = covers.get(ratio)
+        packs[platform]["landscape_cover_url"] = covers.get(LANDSCAPE)
+    p.publish_pack = {**packs, "signature": signature, "cover_version": poster.COVER_VERSION, "cover_art_fallback": cover_fallback}
+    journal.log(db, pid, 5, "publish", "已更新抖音和小红书的发布封面。" if replace_covers else "已准备抖音和小红书的标题、正文、话题与封面。",
                 packs["xiaohongshu"]["cover_url"])
     touch(p)
     return p.publish_pack
@@ -1029,7 +1101,8 @@ def project_summary(db: Session, p: Project) -> dict:
     return {
         "id": p.id, "title": p.title, "stage": p.stage, "is_demo": p.is_demo, "updated_at": iso(p.updated_at),
         "thumb": asset_url(db, thumb) or (f"/media/{images[0].local_path}" if images else None),
-        "category": p.brief.category, "campaign_goal": p.campaign_goal, **production_status(db, p, shots, preview),
+        "category": p.brief.category, "campaign_goal": p.campaign_goal, "aspect_ratio": p.aspect_ratio,
+        **production_status(db, p, shots, preview),
     }
 
 
@@ -1053,7 +1126,7 @@ def aggregate(db: Session, p: Project) -> dict:
         active = next((t for t in vid_tasks if t.id == s.active_video_task_id), None)
         is_last = i == len(shots) - 1
         badge = (director.sound_only_badge(b, i, s.overlay_badge_text) if p.sound_only else "") if not is_last else None
-        overlay = ensure_overlay(s, b, is_last, with_subtitle=not p.sound_only, badge=badge)
+        overlay = ensure_overlay(s, b, is_last, with_subtitle=not p.sound_only, badge=badge, aspect_ratio=p.aspect_ratio)
         kf_asset = db.get(MediaAsset, s.keyframe_asset_id) if s.keyframe_asset_id else None
         audio = db.get(MediaAsset, s.tts_asset_id) if not p.sound_only and s.tts_asset_id else None
         shot_list.append({
@@ -1092,6 +1165,8 @@ def aggregate(db: Session, p: Project) -> dict:
         if not j:
             return None
         return {"id": j.id, "status": j.status, "url": asset_url(db, j.output_asset_id), "duration_sec": j.duration_sec,
+                "aspect_ratio": (j.config_snapshot or {}).get("aspect_ratio", p.aspect_ratio),
+                "caption_version": (j.config_snapshot or {}).get("caption_version"),
                 "warnings": j.warnings, "error": j.error_message, "signature": j.signature,
                 "created_at": iso(j.created_at)}
 
@@ -1105,6 +1180,7 @@ def aggregate(db: Session, p: Project) -> dict:
             "id": p.id, "title": p.title, "stage": p.stage, "platform": p.platform, "campaign_goal": p.campaign_goal,
             "bgm_id": p.bgm_id, "is_demo": p.is_demo, "selected_concept_id": p.selected_concept_id,
             "target_shot_count": int(p.target_shot_count or 4),
+            "aspect_ratio": p.aspect_ratio, "aspect_ratio_locked": aspect_ratio_locked(p),
             "video_profile_id": p.video_profile_id, "video_resolution": p.video_resolution, "video_last_frame": p.video_last_frame,
             "use_native_audio": p.use_native_audio, "sound_only": p.sound_only,
             "voice_key": p.voice_key, "template_id": p.template_id,
@@ -1114,6 +1190,9 @@ def aggregate(db: Session, p: Project) -> dict:
             "autopilot": p.autopilot, "updated_at": iso(p.updated_at), "journal": p.journal or [],
             "publish_pack": p.publish_pack,
             "publish_stale": bool(p.publish_pack and p.publish_pack.get("signature") and p.publish_pack["signature"] != publish_signature(db, p, sig)),
+            "publish_cover_outdated": bool(p.publish_pack and (
+                p.publish_pack.get("cover_version") != poster.COVER_VERSION or p.publish_pack.get("cover_art_fallback")
+            )),
         },
         "brief": {
             "raw_prompt": b.raw_prompt, "shop_name": b.shop_name, "name": b.name, "category": b.category,
@@ -1136,7 +1215,9 @@ def aggregate(db: Session, p: Project) -> dict:
         "narration_target": director.narration_target(len(shots), int(MAX_TOTAL) - (shop.CARD_SECONDS if shop.active_card() else 0)) if shots and not p.sound_only else 0,
         "end_card_seconds": shop.CARD_SECONDS if shots and shop.active_card() else 0,
         "preview": preview,
-        "preview_stale": bool(shots) and (not preview or preview["signature"] != sig),
+        "preview_stale": bool(shots) and (not preview or preview["signature"] != sig or (
+            preview["status"] == "succeeded" and not p.sound_only and preview["caption_version"] != CAPTION_VERSION
+        )),
         "export": job_dict("export"),
         "stats": {
             "video_generations": len(video_tasks),
@@ -1204,7 +1285,7 @@ async def run_autopilot(pid: str):
             db.refresh(p)
             await ensure_voice_timing(db, p, for_video=True)
             db.commit()
-            _set_auto(pid, step=3, message="正在生成分镜首帧图…")
+            _set_auto(pid, step=3, message="正在准备商品参考图和分镜首帧…")
             for s in project_shots(db, get_project(db, pid)):
                 if not s.keyframe_asset_id:
                     enqueue_keyframe(db, s)
@@ -1243,6 +1324,7 @@ async def run_autopilot(pid: str):
             with session_scope() as db:
                 raise RuntimeError(db.get(ExportJob, jid).error_message or "预览合成失败")
         try:
+            _set_auto(pid, message="成片预览已就绪，正在生成发布封面…")
             with session_scope() as db:
                 await publish_pack(db, get_project(db, pid))
         except Exception:

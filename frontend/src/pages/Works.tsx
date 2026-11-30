@@ -1,9 +1,9 @@
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { Film, Plus } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { WorksCard } from "../components/WorksCard";
-import { Button, Spinner, errMsg, toast } from "../components/ui";
+import { Button, PageHeading, Spinner, errMsg, toast } from "../components/ui";
 import { api } from "../lib/api";
 
 const FILTERS = [["all", "全部"], ["draft", "草稿"], ["running", "进行中"], ["done", "已完成"]] as const;
@@ -19,13 +19,11 @@ export default function Works() {
   const reusing = useMutationState({ filters: { mutationKey: ["works-reuse"], status: "pending" }, select: (mutation) => mutation.state.variables });
   const visible = projects.data?.filter((project) => filter === "all" || project.status === filter) ?? [];
   return (
-    <main className="app-width pb-18">
-      <h1 className="studio-page-title">我的作品</h1>
-      <div className="section-head items-center">
-        <div className="studio-filters" role="group" aria-label="作品状态">
-          {FILTERS.map(([id, label]) => <button key={id} aria-pressed={id === filter} onClick={() => setFilter(id)}>{label}</button>)}
-        </div>
-        <Link className="studio-primary-link" to="/create"><Plus className="size-4" /> 新短片</Link>
+    <main className="app-width studio-page pb-18">
+      <PageHeading title="我的作品" icon={Film}
+        actions={<Link className="studio-primary-link" to="/create"><Plus className="size-4" /> 新短片</Link>} />
+      <div className="studio-filters mb-4" role="group" aria-label="作品状态">
+        {FILTERS.map(([id, label]) => <button key={id} aria-pressed={id === filter} onClick={() => setFilter(id)}>{label}</button>)}
       </div>
       {visible.length ? <div className="grid gap-3 md:grid-cols-2">{visible.map((project) => (
         <WorksCard key={project.id} project={project} actions={

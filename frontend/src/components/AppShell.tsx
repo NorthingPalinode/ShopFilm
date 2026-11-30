@@ -39,7 +39,7 @@ export default function AppShell() {
   const shopName = shop.data?.name?.trim();
 
   return (
-    <div className={pathname === "/" ? "studio-shell studio-shell-home" : "studio-shell"}>
+    <div className="studio-shell">
       <header className="studio-rail">
         <div className="studio-rail-top">
           <Brand />
@@ -115,7 +115,7 @@ export default function AppShell() {
 
         </div>
       </header>
-      <div className="min-w-0">
+      <div className="studio-content">
         {mock && <div className="bg-accent-soft px-4 py-1 text-center text-xs text-secondary">开发模式 · 部分环节为 MOCK，产物带 MOCK 水印。</div>}
         <Suspense fallback={<main className="app-width py-8"><p className="studio-message" role="status"><Spinner /> 正在加载页面…</p></main>}>
           <Outlet />

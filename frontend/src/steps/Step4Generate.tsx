@@ -6,7 +6,8 @@ import { timeRange } from "../lib/production";
 import { Badge, Button, Card, Spinner } from "../components/ui";
 import { api } from "../lib/api";
 import { fmtSec, useProjectAction } from "../lib/hooks";
-import type { ProjectState, Shot, Task } from "../lib/types";
+import { aspectCss } from "../lib/production";
+import type { AspectRatio, ProjectState, Shot, Task } from "../lib/types";
 
 const STATUS: Record<Task["status"], string> = { pending: "排队中", running: "生成中", succeeded: "已完成", failed: "失败" };
 
@@ -32,7 +33,7 @@ export default function Step4Generate({ data, onNext }: { data: ProjectState; on
         <Card className="mb-5 p-5">
           <div className="flex flex-wrap items-center gap-3">
             <Video className="size-5 text-coffee" />
-            <h2 className="text-lg font-semibold text-coffee">视频生成中心</h2>
+            <h2 className="studio-panel-title text-xl font-bold text-coffee">视频生成中心</h2>
             <span className="text-[13px] text-muted">
               {done}/{shots.length} 个镜头完成 · 刷新页面或关闭浏览器不会中断生成
             </span>
@@ -58,7 +59,7 @@ export default function Step4Generate({ data, onNext }: { data: ProjectState; on
 
         <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
           {shots.map((s) => (
-            <GenCard key={s.id} shot={s} projectId={id} />
+            <GenCard key={s.id} shot={s} projectId={id} ratio={data.project.aspect_ratio} />
           ))}
         </div>
       </div>
@@ -68,7 +69,7 @@ export default function Step4Generate({ data, onNext }: { data: ProjectState; on
   );
 }
 
-function GenCard({ shot, projectId }: { shot: Shot; projectId: string }) {
+function GenCard({ shot, projectId, ratio }: { shot: Shot; projectId: string; ratio: AspectRatio }) {
   const t = latestVideo(shot);
   const active = activeVideo(shot);
   const busy = t && (t.status === "pending" || t.status === "running");
@@ -76,11 +77,11 @@ function GenCard({ shot, projectId }: { shot: Shot; projectId: string }) {
   const retake = useProjectAction(projectId, (feedback: string) => api.regenVideo(shot.id, feedback, []));
   return (
     <Card className="overflow-hidden">
-      <div className="relative aspect-[9/16] bg-subtle">
+      <div className="relative bg-subtle" style={{ aspectRatio: aspectCss(ratio) }}>
         {active?.url && !busy ? (
-          <video src={active.url} className="size-full object-cover" muted loop playsInline autoPlay />
+          <video src={active.url} className="absolute inset-0 size-full object-contain" muted loop playsInline autoPlay />
         ) : (
-          shot.keyframe_url && <img src={shot.keyframe_url} className={clsx("size-full object-cover", busy && "opacity-50 blur-[1px]")} alt="" />
+          shot.keyframe_url && <img src={shot.keyframe_url} className={clsx("absolute inset-0 size-full object-contain", busy && "opacity-50 blur-[1px]")} alt="" />
         )}
         {busy && (
           <div className="absolute inset-0 flex items-center justify-center">

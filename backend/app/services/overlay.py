@@ -11,6 +11,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter
 from PIL.PngImagePlugin import PngInfo
 
 from ..config import STORAGE_DIR
+from ..framing import AspectRatio, LANDSCAPE, PORTRAIT, frame_size
 from .fonts import balanced_wrap, font, wrap_text
 from .media import short_hash
 
@@ -29,7 +30,7 @@ IVORY = (255, 248, 230)
 @dataclass(frozen=True)
 class Layer:
     path: Path
-    box: tuple[int, int, int, int]  # left, top, width, height in 1080×1920 design coordinates
+    box: tuple[int, int, int, int]  # left, top, width, height in the composition's design coordinates
     start: float = 0.0
     end: float | None = None
     rise: int = 38
@@ -161,7 +162,8 @@ def overlay_path(shot_id: str, inputs: dict) -> Path:
     return STORAGE_DIR / "overlays" / f"{shot_id}_{short_hash(inputs)}.png"
 
 
-def ensure_overlay(shot, brief, is_last: bool, with_subtitle: bool = True, *, badge: str | None = None) -> Path:
+def ensure_overlay(shot, brief, is_last: bool, with_subtitle: bool = True, *, badge: str | None = None,
+                   aspect_ratio: AspectRatio = PORTRAIT) -> Path:
     """with_subtitle=False -> the "frame" layer (badge / outro card) burned into renders;
     subtitles are rendered separately as animated ASS (services/subtitles.py)."""
     inputs = overlay_inputs(shot, brief, is_last)
@@ -169,15 +171,28 @@ def ensure_overlay(shot, brief, is_last: bool, with_subtitle: bool = True, *, ba
         inputs["subtitle"] = ""
     if badge is not None:
         inputs["badge"] = badge
+    if aspect_ratio == LANDSCAPE:
+        inputs["aspect_ratio"] = aspect_ratio
     path = overlay_path(shot.id, inputs)
     if not path.exists():
-        save_image(path, render_overlay(inputs), {"film": {
+        artwork = render_overlay(inputs)
+        if aspect_ratio == LANDSCAPE:
+            w, h = frame_size(aspect_ratio)
+            wide = Image.new("RGBA", (w, h))
+            for artwork_part, bottom in ((artwork.crop((0, 0, W, H // 2)), False),
+                                         (artwork.crop((0, H // 2, W, H)), True)):
+                if bounds := artwork_part.getbbox():
+                    artwork_part = artwork_part.crop(bounds)
+                    x = (w - artwork_part.width) // 2 if bottom else 68
+                    wide.alpha_composite(artwork_part, (x, h - 110 - artwork_part.height if bottom else 72))
+            artwork = wide
+        save_image(path, artwork, {"film": {
             key: inputs[key] for key in ("name", "price", "promo", "badge", "outro", "new")
         }})
     return path
 
 
-def hook_layers(facts: dict, color: str, end: float) -> list[Layer]:
+def hook_layers(facts: dict, color: str, end: float, *, aspect_ratio: AspectRatio = PORTRAIT) -> list[Layer]:
     brand, accent = brand_palette(color)
     name = facts["name"].strip()
     promo = (facts.get("promo") or "").strip()
@@ -185,18 +200,21 @@ def hook_layers(facts: dict, color: str, end: float) -> list[Layer]:
     if facts.get("new") and promo and "新品" not in promo:
         label = f"新品 · {promo}"
 
-    shade = Image.new("RGBA", (W, 630), blend(brand, INK, 0.82))
+    w, _ = frame_size(aspect_ratio)
+    landscape = aspect_ratio == LANDSCAPE
+    shade = Image.new("RGBA", (w, 355 if landscape else 630), blend(brand, INK, 0.82))
     # Fade through the top third while leaving the product's central and lower detail clear.
     ramp = Image.new("L", (1, 7))
     ramp.putdata([122, 180, 195, 168, 95, 32, 0])
     shade.putalpha(ramp.resize(shade.size, Image.Resampling.BICUBIC))
-    layers = [artwork_layer(shade, "hook_shade", short_hash(OVERLAY_VERSION, color), (0, 0),
+    layers = [artwork_layer(shade, "hook_shade", short_hash(OVERLAY_VERSION, color, shade.size), (0, 0),
                             0.0, end, rise=0)]
 
     title_width = 984
-    f, lines = fit_lines(name, 142 if len(name) <= 6 else 126, title_width - 42, 2)
+    size = 94 if landscape else 142 if len(name) <= 6 else 126
+    f, lines = fit_lines(name, size, title_width - 42, 2)
     line_height = f.size + 4
-    title_top = 156
+    title_top = 76 if landscape else 156
     img = Image.new("RGBA", (title_width, line_height * len(lines) + 28))
     shadow = Image.new("RGBA", img.size)
     shadow_draw, title_draw = ImageDraw.Draw(shadow), ImageDraw.Draw(img)
@@ -207,8 +225,8 @@ def hook_layers(facts: dict, color: str, end: float) -> list[Layer]:
         title_draw.text((title_width // 2, y), line, font=f, fill=IVORY, anchor="mt")
     shadow = shadow.filter(ImageFilter.GaussianBlur(8))
     shadow.alpha_composite(img)
-    layers.append(artwork_layer(shadow, "hook_title", short_hash(OVERLAY_VERSION, name),
-                                ((W - title_width) // 2, title_top), 0.03, end, rise=42, intro_scale=0.94))
+    layers.append(artwork_layer(shadow, "hook_title", short_hash(OVERLAY_VERSION, name, size),
+                                ((w - title_width) // 2, title_top), 0.03, end, rise=42, intro_scale=0.94))
 
     if label:
         label_f, labels = fit_lines(label, 44, 740, 1, "bold")
@@ -217,7 +235,7 @@ def hook_layers(facts: dict, color: str, end: float) -> list[Layer]:
         _shadowed(pill, (14, 8, width - 15, 80), 36, accent, shadow_alpha=140, blur=11, offset=7)
         ImageDraw.Draw(pill).text((width // 2, 44), labels[0], font=label_f, fill=INK, anchor="mm")
         layers.append(artwork_layer(pill, "hook_promo", short_hash(OVERLAY_VERSION, label, color),
-                                    ((W - width) // 2, title_top + img.height + 9), 0.20, end,
+                                    ((w - width) // 2, title_top + img.height + 9), 0.20, end,
                                     rise=35, intro_scale=0.72))
     return layers
 

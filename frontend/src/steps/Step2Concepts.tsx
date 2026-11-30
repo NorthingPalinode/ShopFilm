@@ -84,7 +84,7 @@ export default function Step2Concepts({ data, onNext }: { data: ProjectState; on
     ) : (
       <Card className="mx-auto max-w-xl p-10 text-center">
         <Sparkles className="mx-auto size-8 text-coffee" />
-        <h2 className="mt-4 text-lg font-semibold text-coffee">让导演为「{data.brief.name}」构思创意</h2>
+        <h2 className="studio-panel-title mt-4 text-xl font-bold text-coffee wrap-anywhere">让导演为「{data.brief.name}」构思创意</h2>
         <p className="mt-2 text-sm text-muted">导演会基于你锁定的商品事实，给出 3 个不同方向，并推荐最适合的一个。</p>
         <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
           <ProfileMenu slot="llm" />
@@ -146,7 +146,7 @@ export default function Step2Concepts({ data, onNext }: { data: ProjectState; on
               </div>
 
               {/* Cover image: clean 3:4 frame with NO duplicate tag or overlapping badges */}
-              <div className="relative aspect-[3/4] bg-subtle">
+              <div className={clsx("relative bg-subtle", data.project.aspect_ratio === "16:9" ? "aspect-video" : "aspect-[3/4]")}>
                 {c.cover_url ? (
                   <img src={c.cover_url} className="size-full object-cover" alt={c.title} />
                 ) : (
@@ -156,7 +156,7 @@ export default function Step2Concepts({ data, onNext }: { data: ProjectState; on
 
               <div className="flex flex-1 flex-col p-5">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-lg font-bold text-coffee">{c.title}</h3>
+                  <h3 className="studio-panel-title text-lg font-bold text-coffee wrap-anywhere">{c.title}</h3>
                   {!c.cover_url && c.tag && <Badge>{c.tag}</Badge>}
                 </div>
                 <p className="mt-1.5 text-[13px] leading-relaxed text-secondary">{c.theme}</p>

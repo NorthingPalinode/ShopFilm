@@ -14,9 +14,10 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from pydantic import BaseModel, Field
 
 from ..config import MAX_TOTAL, STORAGE_DIR
+from ..framing import AspectRatio, LANDSCAPE, PORTRAIT, frame_size
 from .media import FFmpegError, run_ffmpeg, short_hash
 from .overlay import (
-    H, INK, IVORY, W, Layer, _shadowed, artwork_layer, blend, brand_palette,
+    INK, IVORY, Layer, _shadowed, artwork_layer, blend, brand_palette,
     fit_lines, read_metadata, save_image as save_png,
 )
 
@@ -98,17 +99,19 @@ def active_card(profile: dict | None = None) -> dict | None:
     return data if data.get("name") and data.get("auto_end_card") else None
 
 
-def draw_card(data: dict, is_mock: bool = False) -> Path:
+def draw_card(data: dict, is_mock: bool = False, *, aspect_ratio: AspectRatio = PORTRAIT) -> Path:
     """Build the backdrop and carry the render job's shop snapshot to the compositor."""
-    out = SHOP_DIR / f"card_{short_hash(CARD_VERSION, data, is_mock)}.png"
+    size = frame_size(aspect_ratio)
+    key = short_hash(CARD_VERSION, data, is_mock, aspect_ratio) if aspect_ratio == LANDSCAPE else short_hash(CARD_VERSION, data, is_mock)
+    out = SHOP_DIR / f"card_{key}.png"
     if out.exists():
         return out
     brand, _ = brand_palette(data.get("brand_color", ""))
     light = Image.linear_gradient("L").rotate(33, resample=Image.Resampling.BICUBIC)
-    light = light.crop((45, 45, 211, 211)).resize((W, H), Image.Resampling.BICUBIC)
+    light = light.crop((45, 45, 211, 211)).resize(size, Image.Resampling.BICUBIC)
     paper = ImageOps.colorize(light, blend(brand, INK, 0.91), blend(brand, INK, 0.12))
     # Subtle luminance dither keeps the dark gradient smooth through 8-bit output.
-    grain = Image.effect_noise((W, H), 3.3)
+    grain = Image.effect_noise(size, 3.3)
     paper = ImageChops.add(paper, Image.merge("RGB", (grain, grain, grain)), offset=-128)
     if is_mock:
         from .providers.image import draw_mock_badge
@@ -141,17 +144,19 @@ def product_frame(source: Path | None, source_key: str, is_still: bool) -> Path 
         tmp.unlink(missing_ok=True)
 
 
-def photo_backdrop(backdrop: Path, frame: Path, color: str, is_mock: bool) -> Path:
+def photo_backdrop(backdrop: Path, frame: Path, color: str, is_mock: bool, *,
+                   aspect_ratio: AspectRatio = PORTRAIT) -> Path:
     out = SHOP_DIR / f"photo_{short_hash(CARD_VERSION, backdrop.stem, frame.stem)}.png"
     if not out.exists():
         brand, _ = brand_palette(color)
+        w, h = frame_size(aspect_ratio)
         with Image.open(frame) as im:
-            photo = ImageOps.fit(im.convert("RGB"), (W // 2, H // 2)).filter(ImageFilter.GaussianBlur(26))
+            photo = ImageOps.fit(im.convert("RGB"), (w // 2, h // 2)).filter(ImageFilter.GaussianBlur(26))
         tint = Image.new("RGB", photo.size, blend(brand, INK, 0.78))
         ramp = Image.new("L", (1, 5))
         ramp.putdata([220, 188, 160, 196, 225])
         paper = Image.composite(tint, photo, ramp.resize(photo.size, Image.Resampling.BICUBIC))
-        paper = paper.resize((W, H), Image.Resampling.BICUBIC)
+        paper = paper.resize((w, h), Image.Resampling.BICUBIC)
         if is_mock:
             from .providers.image import draw_mock_badge
 
@@ -182,7 +187,8 @@ def _detail_icon(draw: ImageDraw.ImageDraw, kind: str, x: int, y: int, color: tu
         draw.line([(x + 16, y + 7), (x + 16, y + 17), (x + 23, y + 21)], fill=color, width=3, joint="curve")
 
 
-def card_layers(backdrop: Path, facts: dict, frame: Path | None = None) -> list[Layer]:
+def card_layers(backdrop: Path, facts: dict, frame: Path | None = None, *,
+                aspect_ratio: AspectRatio = PORTRAIT) -> list[Layer]:
     data = read_metadata(backdrop, "shop")
     if not data:
         return []
@@ -283,14 +289,20 @@ def card_layers(backdrop: Path, facts: dict, frame: Path | None = None) -> list[
     else:
         text_row("tagline", tagline, 39, "medium", accent, 13)
 
-    top, bottom = round(H * 0.08) + 4, round(H * 0.88)
-    height = sum(bitmap.height + gap for _, bitmap, gap in groups)
+    w, h = frame_size(aspect_ratio)
+    split_photo = aspect_ratio == LANDSCAPE and frame is not None
+    top, bottom = round(h * 0.08) + 4, round(h * 0.88)
+    height = sum(bitmap.height + gap for kind, bitmap, gap in groups if not (split_photo and kind == "photo"))
     y = top + (bottom - top - height) // 2
     layers = []
     for i, (kind, image, gap) in enumerate(groups):
-        y += gap
+        if split_photo and kind == "photo":
+            left, y_item = (w * 3 // 2 - image.width) // 2, (h - image.height) // 2
+        else:
+            y += gap
+            left, y_item = ((w // 2 if split_photo else w) - image.width) // 2, y
+            y += image.height
         key = short_hash(CARD_VERSION, backdrop.stem, facts, frame.stem if frame else "", kind)
-        layers.append(artwork_layer(image, f"shop_{kind}", key, ((W - image.width) // 2, y),
-                                    0.05 + i * 0.15, rise=max(0, min(32, bottom - y - image.height))))
-        y += image.height
+        layers.append(artwork_layer(image, f"shop_{kind}", key, (left, y_item),
+                                    0.05 + i * 0.15, rise=max(0, min(32, bottom - y_item - image.height))))
     return layers

@@ -2,11 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { Clapperboard, Film, Layers, Music, Pause, Play, Sparkles, Volume2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { AspectRatioControl } from "../components/AspectRatioControl";
 import { TemplatePreviewDialog } from "../components/TemplatePreview";
-import { Badge, Button, Card, Spinner } from "../components/ui";
+import { Badge, Button, Card, PageHeading, Spinner } from "../components/ui";
 import { api } from "../lib/api";
-import { goalLabel } from "../lib/production";
-import type { FilmTemplate } from "../lib/types";
+import { aspectCss, DEFAULT_ASPECT_RATIO, goalLabel, templateCover, templateCreateUrl } from "../lib/production";
+import type { AspectRatio, FilmTemplate } from "../lib/types";
 
 type TabId = "templates" | "recipes" | "bgm";
 
@@ -31,6 +32,7 @@ export default function Library() {
   const navigate = useNavigate();
   const [tab, setTab] = useState<TabId>("templates");
   const [tplFilter, setTplFilter] = useState("");
+  const [ratio, setRatio] = useState<AspectRatio>(DEFAULT_ASPECT_RATIO);
   const [packFilter, setPackFilter] = useState("");
   const [openTemplate, setOpenTemplate] = useState<FilmTemplate | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
@@ -39,8 +41,8 @@ export default function Library() {
   const highlightRef = useRef<HTMLSpanElement>(null);
 
   const templatesQ = useQuery({ queryKey: ["templates"], queryFn: api.templates });
-  const recipesQ = useQuery({ queryKey: ["recipes"], queryFn: api.recipes, enabled: tab === "recipes" });
-  const bgmQ = useQuery({ queryKey: ["bgm"], queryFn: api.bgm, enabled: tab === "bgm" });
+  const recipesQ = useQuery({ queryKey: ["recipes"], queryFn: api.recipes });
+  const bgmQ = useQuery({ queryKey: ["bgm"], queryFn: api.bgm });
 
   useLayoutEffect(() => {
     const rail = tabListRef.current;
@@ -83,13 +85,16 @@ export default function Library() {
     }
     audioRef.current.src = url;
     audioRef.current.currentTime = 0;
-    void audioRef.current.play();
+    void audioRef.current.play().catch((error: unknown) => {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setPlayingId((current) => current === id ? null : current);
+    });
     setPlayingId(id);
   }
 
-  function useTemplate(tpl: FilmTemplate) {
+  function useTemplate(tpl: FilmTemplate, selectedRatio: AspectRatio) {
     setOpenTemplate(null);
-    navigate(`/create?template=${encodeURIComponent(tpl.id)}`);
+    navigate(templateCreateUrl(tpl, selectedRatio));
   }
 
   const filteredTemplates = (templatesQ.data ?? []).filter((item) => {
@@ -101,9 +106,8 @@ export default function Library() {
   const filteredRecipes = (recipesQ.data ?? []).filter((item) => !packFilter || (item.packs ?? [item.pack]).includes(packFilter));
 
   return (
-    <main className="app-width pb-18">
-      <h1 className="studio-page-title">素材模板库</h1>
-      <p className="studio-page-description">在这里挑选出片风格，查阅镜头动作，试听背景音乐。</p>
+    <main className="app-width studio-page pb-18">
+      <PageHeading title="素材模板库" icon={Layers} detail="挑选出片风格、查阅镜头动作或试听背景音乐。" />
 
       <div ref={tabListRef} className="studio-tabs" role="tablist" aria-label="素材库分类">
         <span ref={highlightRef} className="studio-tab-highlight" aria-hidden="true" />
@@ -131,7 +135,7 @@ export default function Library() {
                 </button>
               ))}
             </div>
-            <small className="text-xs text-muted">点击卡片预览分镜，再用模板创建视频</small>
+            <AspectRatioControl label="模板封面画幅" value={ratio} onChange={setRatio} />
           </div>
           {templatesQ.isPending && <p className="studio-message"><Spinner /> 正在加载模板…</p>}
           {templatesQ.isError && (
@@ -142,22 +146,25 @@ export default function Library() {
           )}
           {templatesQ.data && (
             <div className="studio-template-grid">
-              {filteredTemplates.map((item) => (
+              {filteredTemplates.map((item) => {
+                const cover = templateCover(item, ratio);
+                return (
                 <button key={item.id} className="template-tile" onClick={() => setOpenTemplate(item)}>
-                  <div className="template-tile-cover">
-                    {item.cover_url ? (
-                      <img src={item.cover_url} alt="" className={item.mine ? "template-tile-custom-cover" : undefined} loading="lazy" />
+                  <div className="template-tile-cover" style={{ aspectRatio: aspectCss(ratio) }}>
+                    {cover ? (
+                      <img src={cover} alt="" className={item.mine ? "template-tile-custom-cover" : undefined} loading="lazy" />
                     ) : (
                       <Film className="size-7 text-muted" />
                     )}
-                    <span className="template-pill-top">{item.shot_count} 镜 · {item.duration}s</span>
+                    <span className="template-pill-top">{item.shot_count} 镜 · {item.duration} 秒</span>
                   </div>
                   <span className="template-tile-copy">
-                    <b>{item.title}</b>
+                    <b className="studio-panel-title text-base">{item.title}</b>
                     <small>{item.mine ? "我的模板" : goalLabel(item.goal)} · {item.category}</small>
                   </span>
                 </button>
-              ))}
+                );
+              })}
               {filteredTemplates.length === 0 && (
                 <p className="studio-message col-span-full">该分类下暂时没有模板。</p>
               )}
@@ -185,7 +192,7 @@ export default function Library() {
                 <Card key={r.id} className="studio-surface p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <b className="text-[15px] text-ink">{r.name}</b>
+                      <b className="studio-panel-title text-base text-ink">{r.name}</b>
                       <Badge tone="neutral">{r.job}</Badge>
                     </div>
                     {r.ref_mode === "none" ? (
@@ -232,7 +239,7 @@ export default function Library() {
                     </button>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <b className="truncate text-sm text-ink">{track.title}</b>
+                        <b className="studio-panel-title min-w-0 truncate text-base text-ink">{track.title}</b>
                         {isPlaying && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-coffee"><Volume2 className="size-3" /> 试听中</span>}
                       </div>
                       <p className="mt-0.5 text-xs text-secondary">{track.mood}</p>
@@ -253,6 +260,7 @@ export default function Library() {
       {openTemplate && (
         <TemplatePreviewDialog
           template={openTemplate}
+          initialRatio={ratio}
           onDismiss={() => setOpenTemplate(null)}
           onUse={useTemplate}
         />

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import type { JournalEntry, ProjectState } from "../lib/types";
+import { aspectCss } from "../lib/production";
 import { JournalList } from "./DirectorJournal";
 import { Button, Spinner } from "./ui";
 
@@ -95,7 +96,8 @@ export function DemoReplay({ open, onClose }: { open: boolean; onClose: () => vo
         </div>
         <div className="flex items-center justify-center bg-ink p-4">
           {proj && done && proj.preview?.url ? (
-            <video src={proj.preview.url} className="aspect-[9/16] max-h-[78vh] w-full rounded-2xl object-cover" controls autoPlay playsInline />
+            <video src={proj.preview.url} className="max-h-[78vh] w-full rounded-2xl object-contain"
+              style={{ aspectRatio: aspectCss(proj.preview.aspect_ratio ?? proj.project.aspect_ratio) }} controls autoPlay playsInline />
           ) : (
             <div className="aspect-[9/16] w-full max-w-[260px] rounded-2xl bg-surface/5 p-4 text-center text-[12px] text-subtle/60">
               <div className="mt-[60%]">{proj ? "成片将在手记播完后播放" : ""}</div>

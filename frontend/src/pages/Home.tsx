@@ -7,7 +7,7 @@ import { HomeShowcase } from "../components/HomeShowcase";
 import { TemplatePreviewDialog } from "../components/TemplatePreview";
 import { Button, Spinner } from "../components/ui";
 import { api } from "../lib/api";
-import { GOALS, goalLabel, projectUrl, STEPS } from "../lib/production";
+import { GOALS, goalLabel, projectUrl, STEPS, templateCover, templateCreateUrl } from "../lib/production";
 import type { FilmTemplate, ProjectSummary } from "../lib/types";
 import "./Home.css";
 
@@ -113,11 +113,13 @@ function HomeDashboard() {
         {templates.isError && <div className="studio-message"><p>模板加载失败。</p><Button size="sm" variant="outline" onClick={() => void templates.refetch()}>重试</Button></div>}
         {templates.isSuccess && (visible.length ? (
           <ul className="dashboard-templates">
-            {visible.map((item) => (
+            {visible.map((item) => {
+              const cover = templateCover(item, "16:9");
+              return (
               <li key={item.id}>
                 <button type="button" className="dashboard-template" onClick={() => setActiveTemplate(item)}>
                   <span className="dashboard-template-cover">
-                    {item.cover_url ? <img src={item.cover_url} alt="" loading="lazy" /> : <Film className="size-7 text-muted" aria-hidden="true" />}
+                    {cover ? <img src={cover} alt="" loading="lazy" /> : <Film className="size-7 text-muted" aria-hidden="true" />}
                     <span className="dashboard-media-meta"><Film aria-hidden="true" />{item.shot_count} 镜 · {item.duration} 秒</span>
                   </span>
                   <span className="dashboard-template-copy">
@@ -126,14 +128,15 @@ function HomeDashboard() {
                   </span>
                 </button>
               </li>
-            ))}
+              );
+            })}
           </ul>
         ) : <p className="studio-message" role="status">这个场景暂时没有模板。</p>)}
       </section>
 
       <button type="button" className="dashboard-credits" onClick={() => setAbout(true)}>模型与音乐署名</button>
       <AboutDialog open={about} onClose={() => setAbout(false)} />
-      {activeTemplate && <TemplatePreviewDialog template={activeTemplate} onDismiss={() => setActiveTemplate(null)} onUse={(item) => navigate(`/create?template=${encodeURIComponent(item.id)}`)} />}
+      {activeTemplate && <TemplatePreviewDialog template={activeTemplate} onDismiss={() => setActiveTemplate(null)} onUse={(item, ratio) => navigate(templateCreateUrl(item, ratio))} />}
     </main>
   );
 }

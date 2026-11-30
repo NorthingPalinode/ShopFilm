@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+from pydantic import AnyHttpUrl
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -13,7 +14,7 @@ MIN_TOTAL, MAX_TOTAL = 15, 30
 MIN_SHOT_SECONDS, MAX_SHOT_SECONDS = 3, 5
 
 STORAGE_SUBDIRS = [
-    "uploads", "keyframes", "videos", "audio", "overlays", "previews", "exports", "cache", "covers",
+    "uploads", "keyframes", "videos", "audio", "overlays", "previews", "exports", "cache", "covers", "shop",
     "archive/llm", "archive/images", "archive/videos", "archive/video_tasks", "archive/audio", "archive/exports",
 ]
 
@@ -66,6 +67,8 @@ class Settings(BaseSettings):
     mock_video_delay_sec: float = 4.0
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    public_base_url: AnyHttpUrl | None = None
+    public_guest: bool = False
 
 
 settings = Settings()

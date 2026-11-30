@@ -3,10 +3,11 @@ import logging
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from ..db import get_db
+from ..framing import AspectRatio, PORTRAIT
 from ..models import CreativeBrief, ExportJob, GenerationTask, MediaAsset, Project, iso
 from ..services import model_registry, ops
 from ..services import shop, shot_recipes, templates
@@ -32,6 +33,7 @@ class ProjectCreate(BaseModel):
     selling_points: list[str] | None = None
     campaign_goal: str = "new_launch"
     target_shot_count: int = 4
+    aspect_ratio: AspectRatio | None = None
     video_profile_id: str | None = None
     video_resolution: str | None = None
     use_native_audio: bool = True
@@ -45,6 +47,7 @@ class ProjectPatch(BaseModel):
     title: str | None = None
     campaign_goal: str | None = None
     bgm_id: str | None = None
+    aspect_ratio: AspectRatio | None = None
     target_shot_count: int | None = None
     video_profile_id: str | None = None
     video_resolution: str | None = None
@@ -332,11 +335,18 @@ async def upload_shop_asset(kind: str, file: UploadFile = File(...)):
 # ---------------------------------------------------------------- projects
 @router.get("/projects")
 def list_projects(db: Session = Depends(get_db)):
-    rows = db.scalars(select(Project).order_by(Project.updated_at.desc())).all()
+    from ..guest_access import guest_session
+
+    query = select(Project).order_by(Project.updated_at.desc())
+    if owner := guest_session.get():
+        query = query.where(Project.guest_session == owner)
+    rows = db.scalars(query).all()
     return [ops.project_summary(db, p) for p in rows]
 
 
 def configure_project(p: Project, values: dict):
+    if values.get("aspect_ratio") is None:
+        values.pop("aspect_ratio", None)
     template_id = values.get("template_id")
     if template_id and template_id != p.template_id:
         template = templates.find(template_id)
@@ -429,6 +439,17 @@ def patch_project(pid: str, body: ProjectPatch, db: Session = Depends(get_db)):
     p = ops.get_project(db, pid)
     prior_sound_only = p.sound_only
     values = body.model_dump(exclude_unset=True)
+    ratio = values.pop("aspect_ratio", None)
+    if ratio is not None and ratio != p.aspect_ratio:
+        # Check the current row in the same write so a concurrent start cannot admit a format change.
+        changed = db.execute(update(Project).where(
+            Project.id == pid,
+            Project.stage.in_(("input", "concept")),
+            Project.autopilot["running"].as_boolean().is_not(True),
+        ).values(aspect_ratio=ratio).execution_options(synchronize_session=False))
+        if not changed.rowcount:
+            raise HTTPException(409, "已进入分镜或拍摄，请复用为新作品后切换画幅")
+        db.expire(p, ["aspect_ratio"])
     nullable = {"video_profile_id", "video_resolution", "video_last_frame", "voice_key", "voice_style", "speech_rate", "template_id"}
     configure_project(p, {key: val for key, val in values.items() if val is not None or key in nullable})
     if p.sound_only and not prior_sound_only:
@@ -454,7 +475,7 @@ def delete_project(pid: str, db: Session = Depends(get_db)):
 def reuse_project(pid: str, db: Session = Depends(get_db)):
     source = ops.get_project(db, pid)
     p = ops.create_project(db)
-    for field in ("campaign_goal", "target_shot_count", "video_profile_id", "video_resolution", "video_last_frame", "voice_key", "voice_style", "speech_rate", "template_id", "bgm_id", "subtitle_style", "use_native_audio", "sound_only"):
+    for field in ("campaign_goal", "target_shot_count", "aspect_ratio", "video_profile_id", "video_resolution", "video_last_frame", "voice_key", "voice_style", "speech_rate", "template_id", "bgm_id", "subtitle_style", "use_native_audio", "sound_only"):
         setattr(p, field, getattr(source, field))
     if p.template_id and not templates.find(p.template_id):
         p.template_id = None
@@ -480,7 +501,7 @@ def save_template(pid: str, db: Session = Depends(get_db)):
         fallback = "pull_back_outro" if i == len(shots) - 1 else "light_sweep" if i else "macro_push"
         recipe = shot_recipes.get(shot.recipe) or shot_recipes.BY_ID[fallback]
         actions.append({"id": recipe.id, "name": recipe.name})
-    cover = ops.project_summary(db, p)["thumb"] or "/templates/t1.jpg"
+    cover = ops.project_summary(db, p)["thumb"] or templates.BUILTINS[0]["covers"][p.aspect_ratio]
     style = {key: value for key, value in (concept.style_bible or {}).items() if key != "set"}
     return templates.save({
         "source": p.id, "title": p.title, "category": p.brief.category or "通用", "goal": p.campaign_goal,
@@ -489,6 +510,7 @@ def save_template(pid: str, db: Session = Depends(get_db)):
         "shots": actions, "style_bible": style, "bgm_id": p.bgm_id, "subtitle_style": p.subtitle_style,
         "subtitle_name": templates.SUBTITLE_NAMES.get(p.subtitle_style, templates.SUBTITLE_NAMES["classic"]),
         "voice_key": p.voice_key or model_registry.voice_state()["current"]["key"], "cover_url": cover,
+        "aspect_ratio": p.aspect_ratio,
     })
 
 
@@ -620,7 +642,7 @@ def patch_shot(sid: str, body: dict, db: Session = Depends(get_db)):
     db.commit()
     p = ops.get_project(db, shot.project_id)
     shots = ops.project_shots(db, p)
-    overlay = ensure_overlay(shot, p.brief, shot.id == shots[-1].id if shots else False)
+    overlay = ensure_overlay(shot, p.brief, shot.id == shots[-1].id if shots else False, aspect_ratio=p.aspect_ratio)
     return {"ok": True, "overlay_url": f"/media/overlays/{overlay.name}"}
 
 
@@ -766,6 +788,7 @@ def get_export(jid: str, db: Session = Depends(get_db)):
     if not j:
         raise HTTPException(404, "导出任务不存在")
     return {"id": j.id, "status": j.status, "duration_sec": j.duration_sec, "warnings": j.warnings, "error": j.error_message,
+            "aspect_ratio": (j.config_snapshot or {}).get("aspect_ratio", PORTRAIT),
             "url": ops.asset_url(db, j.output_asset_id)}
 
 

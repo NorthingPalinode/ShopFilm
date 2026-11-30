@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import re
+from colorsys import hsv_to_rgb
 from dataclasses import dataclass, field
 from functools import lru_cache
+from pathlib import Path
 
 import jieba
+from PIL import Image
 
+from ..framing import AspectRatio, LANDSCAPE, PORTRAIT, frame_size
 from .fonts import ASS_FONT_FAMILY, font
 from .providers.tts import norm_chars
 
@@ -14,6 +18,7 @@ W, H = 1080, 1920
 MARGIN_L, MARGIN_R = 72, 196
 MARGIN_V = round(H * 0.20)
 LINE_WIDTH = W - MARGIN_R - MARGIN_L - 30
+CAPTION_VERSION = 2
 
 WHITE = "&H00FFFFFF&"
 DIM = "&H40ECE9E6&"
@@ -48,7 +53,7 @@ def _esc(s: str) -> str:
     return s.replace("\\", "＼").replace("{", "｛").replace("}", "｝").replace("\n", " ")
 
 
-def _pages(text: str, keywords: list[str], size: int) -> list[tuple[int, int, str]]:
+def _pages(text: str, keywords: list[str], size: int, line_width: int = LINE_WIDTH) -> list[tuple[int, int, str]]:
     # libass measures the font against the ascender/descender box. Compare the glyph advances
     # at its effective size and leave extra horizontal room for the keyword's brief scale-up.
     f = font(round(size * 0.70), "black")
@@ -63,7 +68,7 @@ def _pages(text: str, keywords: list[str], size: int) -> list[tuple[int, int, st
     def width(first: int, last: int) -> float:
         return f.getlength(text[first:last].strip())
 
-    protected = {i for a, b in spans if width(a, b) <= LINE_WIDTH for i in range(a + 1, b)}
+    protected = {i for a, b in spans if width(a, b) <= line_width for i in range(a + 1, b)}
     priorities = {}
     for index in range(1, len(text)):
         before, after = text[index - 1], text[index]
@@ -75,10 +80,10 @@ def _pages(text: str, keywords: list[str], size: int) -> list[tuple[int, int, st
             priorities[index] = 2 if before in "和与及" else 1
 
     def line_split(first: int, last: int) -> int | None:
-        if width(first, last) <= LINE_WIDTH:
+        if width(first, last) <= line_width:
             return last
         fits = [i for i in range(first + 1, last)
-                if i in priorities and width(first, i) <= LINE_WIDTH and width(i, last) <= LINE_WIDTH]
+                if i in priorities and width(first, i) <= line_width and width(i, last) <= line_width]
         return min(fits, key=lambda i: (priorities[i], abs(width(first, i) - width(i, last))), default=None)
 
     pages = []
@@ -94,7 +99,7 @@ def _pages(text: str, keywords: list[str], size: int) -> list[tuple[int, int, st
             if candidates:
                 end, split = min(candidates, key=lambda p: (priorities[p[0]], abs(p[0] - middle)))
             else:
-                fits = [j for j in range(start + 1, end) if width(start, j) <= LINE_WIDTH]
+                fits = [j for j in range(start + 1, end) if width(start, j) <= line_width]
                 # Fall back to a character cut only when no legal break fits on the line.
                 end = split = next((j for j in reversed(fits) if j in priorities), fits[-1])
         page = text[start:split].strip()
@@ -139,6 +144,32 @@ def char_times(text: str, words: list) -> list[tuple[float, float]] | None:
     return out
 
 
+def product_accent(photo: Path | None) -> tuple[int, int, int] | None:
+    """Pick a chromatic hue from the center of the drink's hero image."""
+    if photo is None:
+        return None
+    try:
+        with Image.open(photo) as image:
+            w, h = image.size
+            crop = image.crop((round(w * 0.29), round(h * 0.35), round(w * 0.71), round(h * 0.87)))
+            sample = crop.convert("RGB").resize((48, 48), Image.Resampling.LANCZOS).convert("HSV")
+    except OSError:
+        return None
+    buckets = [0.0] * 24
+    pixels = iter(sample.tobytes())
+    for index, (hue, saturation, value) in enumerate(zip(pixels, pixels, pixels)):
+        if saturation >= 51 and value >= 46:
+            x, y = index % 48, index // 48
+            centrality = 1 - (abs(x - 23.5) + abs(y - 23.5)) / 56
+            buckets[round(hue * 24 / 256) % 24] += centrality * (saturation / 255) ** 2
+    if sum(buckets) < 12:
+        return None
+    peak = max(range(24), key=lambda i: buckets[i] + 0.45 * (buckets[i - 1] + buckets[(i + 1) % 24]))
+    rgb = hsv_to_rgb(peak / 24, 0.63, 1.0)
+    # The dark stroke carries background contrast, while a lifted fill keeps blue/purple readable too.
+    return tuple(round(255 * (channel * 0.9 + 0.1)) for channel in rgb)
+
+
 def _line_text(line: SubLine, text: str, style: str, key: str) -> str:
     mask = _keyword_mask(text, line.keywords)
     times = char_times(text, line.words)
@@ -148,12 +179,14 @@ def _line_text(line: SubLine, text: str, style: str, key: str) -> str:
     elif style == "soft":
         head = r"{\fad(160,190)\blur1}"
     parts = [head]
+    keyword_style = f"\\1c{key}\\2c{key}\\2a&H00&\\bord8"
+    normal_style = f"\\1c{WHITE}\\2c{DIM}\\2a&H40&\\bord6"
     if not times:
         for ch, is_kw in zip(text, mask):
             if ch == "\n":
                 parts.append(r"\N")
                 continue
-            parts.append(("{\\1c" + key + "}" if is_kw else "{\\1c" + WHITE + "}") + _esc(ch))
+            parts.append("{" + (keyword_style if is_kw else normal_style) + "}" + _esc(ch))
         return "".join(parts)
     # karaoke: \kf durations are centiseconds counted from the event start
     # Quantize absolute times before subtracting so rounding cannot drift across a page.
@@ -175,26 +208,32 @@ def _line_text(line: SubLine, text: str, style: str, key: str) -> str:
             pop = f"\\t({rel},{rel + 95},\\fscx{peak}\\fscy{peak})\\t({rel + 95},{rel + 230},\\fscx100\\fscy100)"
         elif not is_kw:
             pop = ""
-        tag += f"{{\\kf{dur}\\1c{key if is_kw else WHITE}\\fscx100\\fscy100{pop}}}"
+        tag += f"{{\\kf{dur}{keyword_style if is_kw else normal_style}\\fscx100\\fscy100{pop}}}"
         parts.append(tag + _esc(ch))
         cursor = max(cursor, last)
     return "".join(parts)
 
 
-def build_ass(lines: list[SubLine], style: str = "classic", accent: tuple[int, int, int] = (239, 193, 133)) -> str:
+def build_ass(lines: list[SubLine], style: str = "classic", accent: tuple[int, int, int] = (239, 193, 133),
+              *, aspect_ratio: AspectRatio = PORTRAIT) -> str:
     size = {"pop": 96, "soft": 86}.get(style, 92)
+    w, h = frame_size(aspect_ratio)
+    left, right, bottom = MARGIN_L, MARGIN_R, MARGIN_V
+    if aspect_ratio == LANDSCAPE:
+        size = round(size * 0.74)
+        left, right, bottom = 144, 144, 86
     r, g, b = accent
     key = f"&H00{b:02X}{g:02X}{r:02X}&"
     head = f"""[Script Info]
 ScriptType: v4.00+
-PlayResX: {W}
-PlayResY: {H}
+PlayResX: {w}
+PlayResY: {h}
 WrapStyle: 2
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{ASS_FONT_FAMILY},{size},{WHITE},{DIM},{OUTLINE},&H70000000&,0,0,0,0,100,100,0,0,1,6,5,2,{MARGIN_L},{MARGIN_R},{MARGIN_V},1
+Style: Sub,{ASS_FONT_FAMILY},{size},{WHITE},{DIM},{OUTLINE},&H70000000&,0,0,0,0,100,100,0,0,1,6,5,2,{left},{right},{bottom},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -205,7 +244,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             continue
         text = re.sub(r"\s+", " ", ln.text.strip())
         times = char_times(text, ln.words)
-        pages = _pages(text, ln.keywords, size)
+        pages = _pages(text, ln.keywords, size, w - left - right - 30)
         start = ln.start
         for first, last, page in pages:
             if last == len(text):

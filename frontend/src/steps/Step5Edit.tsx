@@ -21,8 +21,9 @@ import { ProjectVideoMenu, ProjectVoiceMenu } from "../components/ProductionCont
 import { Badge, Button, Card, Spinner, errMsg, inputCls, toast } from "../components/ui";
 import { api } from "../lib/api";
 import { fmtSec, useDebounced, useFinishedPreview, useProjectAction } from "../lib/hooks";
-import { filmDuration, shotDescription } from "../lib/production";
-import type { ProjectState, Shot, Task } from "../lib/types";
+import { aspectCss, filmDuration, shotDescription } from "../lib/production";
+import type { AspectRatio, ProjectState, Shot, Task } from "../lib/types";
+import { PublishCovers } from "../components/PublishCovers";
 import { TextRow, useNarrationAction, useShotDraft } from "./Step3Storyboard";
 import { GenerationSummary, activeVideo, latestVideo } from "./Step4Generate";
 
@@ -51,7 +52,7 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
           <div className="mb-3 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <span className="text-[13px] font-semibold text-coffee">成片预览</span>
-              <p className="mt-1 text-xs text-secondary">{filmDuration(measured ?? data.total_duration + data.end_card_seconds, hasCard)}</p>
+              <p className="mt-1 text-xs text-secondary">{filmDuration(measured ?? data.total_duration + data.end_card_seconds, hasCard, data.project.aspect_ratio)}</p>
             </div>
             {shot && (
               <span className="truncate text-[12px] text-muted">
@@ -77,13 +78,14 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
                     type="button"
                     onClick={() => pick(i)}
                     className={clsx(
-                      "group relative w-[74px] shrink-0 overflow-hidden rounded-xl border-2 text-left transition",
+                      "group relative shrink-0 overflow-hidden rounded-xl border-2 text-left transition",
+                      data.project.aspect_ratio === "16:9" ? "w-[132px]" : "w-[74px]",
                       i === safeSel
                         ? "border-coffee shadow-md shadow-coffee/20"
                         : "border-transparent opacity-80 hover:border-strong hover:opacity-100",
                     )}
                   >
-                    <div className="aspect-[9/16] bg-subtle">
+                    <div className="bg-subtle" style={{ aspectRatio: aspectCss(data.project.aspect_ratio) }}>
                       {s.keyframe_url && <img src={s.keyframe_url} className="size-full object-cover" alt={s.title} />}
                     </div>
                     <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-1.5 pb-1 pt-5 text-surface">
@@ -109,7 +111,7 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
 
       {/* ---------------- Right: Spacious Editing Studio */}
       <Card className="min-w-0 flex-1">
-        <div className="flex overflow-x-auto rounded-t-lg border-b border-border-warm bg-canvas/65 px-2 pt-2 scrollbar-thin">
+        <div className="studio-edit-tools mx-3 mt-3 sm:mx-4 sm:mt-4" role="group" aria-label="精修工具">
           {(
             [
               ["shot", "单镜重拍", Wand2],
@@ -121,21 +123,16 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
             <button
               key={k}
               type="button"
+              aria-pressed={tab === k}
               onClick={() => setTab(k)}
-              className={clsx(
-                "flex flex-1 items-center justify-center gap-1.5 rounded-t-xl px-3 py-2.5 text-[13px] transition",
-                tab === k
-                  ? "border-b-2 border-coffee bg-surface font-semibold text-coffee shadow-card"
-                  : "text-muted hover:bg-surface/50 hover:text-coffee",
-              )}
             >
-              <Icon className={clsx("size-3.5", tab === k ? "text-coffee" : "")} />
+              <Icon className="size-3.5" aria-hidden="true" />
               <span className="whitespace-nowrap">{label}</span>
             </button>
           ))}
         </div>
 
-        <div className="p-5">
+        <div className="p-3 sm:p-5">
           {tab === "shot" && shot && <ShotPanel key={shot.id} shot={shot} data={data} />}
           {tab === "text" && <TextPanel data={data} selectedIndex={safeSel} onSelectShot={pick} />}
           {tab === "audio" && <AudioPanel data={data} />}
@@ -207,10 +204,11 @@ function PreviewPlayer({
     }
   }, [idx, onShotChange]);
   const overlay = data.shots[idx]?.overlay_url;
+  const ratio = p?.aspect_ratio ?? data.project.aspect_ratio;
 
   return (
-    <div className="mx-auto w-full max-w-[292px] xl:max-w-[312px]">
-      <div className="relative aspect-[9/16] overflow-hidden rounded-[26px] border-[5px] border-ink bg-ink shadow-xl">
+    <div className={clsx("mx-auto w-full", ratio !== "16:9" && "max-w-[292px] xl:max-w-[312px]")}>
+      <div className="relative overflow-hidden rounded-[26px] border-[5px] border-ink bg-ink shadow-xl" style={{ aspectRatio: aspectCss(ratio) }}>
         {shownUrl ? (
           <video
             ref={ref}
@@ -223,7 +221,7 @@ function PreviewPlayer({
               e.currentTarget.currentTime = Math.min(r.t, e.currentTarget.duration || r.t);
               if (r.playing) e.currentTarget.play().catch(() => undefined);
             }}
-            className="absolute inset-0 size-full object-cover"
+            className="absolute inset-0 size-full object-contain"
             controls
             playsInline
             onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
@@ -371,7 +369,7 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
                   收起
                 </button>
               </div>
-              <CompareView a={active} b={compare} />
+              <CompareView a={active} b={compare} ratio={data.project.aspect_ratio} />
               <Button size="sm" className="mt-3 w-full" onClick={() => select(compare)}>
                 改用第 {compare.version_no} 版
               </Button>
@@ -430,7 +428,7 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
   );
 }
 
-function CompareView({ a, b }: { a: Task; b: Task }) {
+function CompareView({ a, b, ratio }: { a: Task; b: Task; ratio: AspectRatio }) {
   const ra = useRef<HTMLVideoElement>(null);
   const rb = useRef<HTMLVideoElement>(null);
   const playBoth = () => {
@@ -451,7 +449,7 @@ function CompareView({ a, b }: { a: Task; b: Task }) {
           const task = t as Task;
           return (
             <div key={task.id}>
-              <div className="aspect-[9/16] overflow-hidden rounded-lg bg-subtle">
+              <div className="overflow-hidden rounded-lg bg-subtle" style={{ aspectRatio: aspectCss(ratio) }}>
                 <video ref={r as React.RefObject<HTMLVideoElement>} src={task.url ?? undefined} className="size-full object-cover" muted playsInline loop />
               </div>
               <div className="mt-1 text-center text-[11px] text-muted">
@@ -575,13 +573,13 @@ function AudioPanel({ data }: { data: ProjectState }) {
   useEffect(() => () => audio.current?.pause(), []);
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       {/* Voice settings with GlideSelect */}
       {!data.project.sound_only && <div className="rounded-xl border border-border-warm bg-canvas/45 p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Mic className="size-4 text-coffee" />
-            <h4 className="text-[13.5px] font-semibold text-coffee">AI 口播配音</h4>
+            <h4 className="studio-panel-title text-base font-bold text-coffee">AI 口播配音</h4>
             <span className="text-[11.5px] text-muted">切换音色、语气或语速后，左侧预览会自动重新合成</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -595,13 +593,13 @@ function AudioPanel({ data }: { data: ProjectState }) {
 
       {/* BGM grid: clean 2-column cards, no vertical text squishing */}
       <div>
-        <div className="mb-3 flex items-center justify-between">
-          <h4 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-coffee">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h4 className="studio-panel-title flex items-center gap-1.5 text-base font-bold text-coffee">
             <Music className="size-4 text-coffee" /> 背景音乐
           </h4>
           {!data.project.sound_only && <span className="text-[11.5px] text-muted">人声出现时自动闪避压低音乐音量</span>}
         </div>
-        <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {(bgm.data ?? []).map((b) => {
             const active = data.project.bgm_id === b.id;
             const isPlaying = playing === b.id;
@@ -609,17 +607,18 @@ function AudioPanel({ data }: { data: ProjectState }) {
               <div
                 key={b.id}
                 role="button"
+                aria-pressed={active}
                 tabIndex={0}
                 onClick={() => !active && patch.mutate(b.id)}
                 onKeyDown={(e) => {
-                  if ((e.key === "Enter" || e.key === " ") && !active) {
+                  if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && !active) {
                     e.preventDefault();
                     patch.mutate(b.id);
                   }
                 }}
                 title={b.license}
                 className={clsx(
-                  "flex items-center gap-3 rounded-xl border px-3.5 py-3 transition cursor-pointer",
+                  "flex min-w-0 items-center gap-2 rounded-xl border px-2.5 py-3 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-coffee sm:px-3.5",
                   active
                     ? "border-coffee bg-accent-soft/35 ring-1 ring-coffee/20"
                     : "border-border-warm bg-surface hover:border-strong hover:bg-canvas/40",
@@ -665,7 +664,7 @@ function ExportPanel({ data }: { data: ProjectState }) {
   const [appearance, setAppearance] = useState(false);
 
   return (
-    <div className="grid gap-5 xl:grid-cols-2">
+    <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
       {/* Left: Checklist + Export action */}
       <div className="space-y-4">
         <div className="rounded-xl border border-border-warm p-4">
@@ -705,7 +704,7 @@ function ExportPanel({ data }: { data: ProjectState }) {
                       系统判定
                     </Badge>
                     {it.key === "duration" && cl.data ? (
-                      <span className={clsx("block text-[11px]", it.ok ? "text-muted" : "text-danger")}>{filmDuration(cl.data.total_duration, data.end_card_seconds > 0)}</span>
+                      <span className={clsx("block text-[11px]", it.ok ? "text-muted" : "text-danger")}>{filmDuration(cl.data.total_duration, data.end_card_seconds > 0, data.project.aspect_ratio)}</span>
                     ) : it.detail && <span className={clsx("block text-[11px]", it.ok ? "text-muted" : "text-danger")}>{it.detail}</span>}
                   </span>
                 </div>
@@ -739,7 +738,6 @@ function PublishPackPanel({ data }: { data: ProjectState }) {
   const dual = savedPack && "douyin" in savedPack && "xiaohongshu" in savedPack ? savedPack : null;
   const legacy = Boolean(savedPack) && !dual;
   const pack = dual?.[platform];
-  const ratio = platform === "douyin" ? "9:16" : "3:4";
   const copy = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -754,7 +752,7 @@ function PublishPackPanel({ data }: { data: ProjectState }) {
         <span className="text-[13.5px] font-semibold text-coffee">双平台发布包</span>
         <span className="text-[11px] text-muted">标题 · 正文 · 话题 · 封面</span>
         <Button size="sm" variant={dual ? "ghost" : "ai"} className="ml-auto" loading={gen.isPending} onClick={() => gen.mutate(undefined)}>
-          {data.project.publish_stale ? "更新文案" : dual ? "重新生成" : legacy ? "生成双平台版本" : "一键生成"}
+          {data.project.publish_stale ? "更新文案" : dual && data.project.publish_cover_outdated ? "更新封面" : dual ? "重新生成" : legacy ? "生成双平台版本" : "一键生成"}
         </Button>
       </div>
       {dual && (
@@ -798,14 +796,7 @@ function PublishPackPanel({ data }: { data: ProjectState }) {
               复制正文 + 话题
             </button>
           </div>
-          {pack.cover_url && (
-            <div className="flex items-end gap-3">
-              <img src={pack.cover_url} className={clsx("w-28 rounded-lg object-cover shadow", platform === "douyin" ? "aspect-[9/16] w-20" : "aspect-[3/4]")} alt={`${ratio} 封面`} />
-              <a className="text-[12px] font-medium text-coffee hover:underline" href={pack.cover_url} download>
-                下载 {ratio} 封面
-              </a>
-            </div>
-          )}
+          <PublishCovers pack={pack} platform={platform} />
           <p className="text-[11px] text-muted">
             {pack.issues.length ? `已自动去掉 ${pack.issues.length} 处不合规表述：${pack.issues.join("；")}` : "已通过商品事实锁与广告法极限词检查"}
           </p>

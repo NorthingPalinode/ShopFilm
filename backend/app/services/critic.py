@@ -11,7 +11,7 @@ import logging
 from pathlib import Path
 from weakref import WeakValueDictionary
 
-from PIL import Image
+from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from . import shot_recipes
@@ -125,6 +125,46 @@ class CriticOut(BaseModel):
     best_index: int
     summary_zh: str
     fix_for_prompt: str = ""
+
+
+class StudioPhotoReview(BaseModel):
+    product_matches: bool
+    clean_artwork: bool
+    composition_ok: bool
+    summary: str
+
+
+async def review_studio_photo(source: Path, candidate: Path, intent: str, anchors: str) -> StudioPhotoReview | None:
+    profile = get_llm_profile()
+    if profile.is_mock or profile.provider_type == "mock":
+        return None
+    comparison = candidate.with_suffix(".review.jpg")
+
+    def compare() -> None:
+        panel = Image.new("RGB", (1440, 800), "#ded9d0")
+        for index, path in enumerate((source, candidate)):
+            with Image.open(path) as original:
+                photo = ImageOps.contain(original.convert("RGB"), (700, 780), Image.Resampling.LANCZOS)
+                panel.paste(photo, (index * 720 + (720 - photo.width) // 2, (800 - photo.height) // 2))
+        panel.save(comparison, "JPEG", quality=93)
+
+    try:
+        await asyncio.to_thread(compare)
+        return await llm_json(
+            StudioPhotoReview,
+            "你是商业商品摄影验收员。输入是一张双栏对照图，左半边是商品原始参考，右半边是生成的摄影图。只给右半边打分。",
+            "product_matches：右图是左图的同款商品，容器、颜色层次、冰块和配料没有明显变化。布景和光影改变允许。"
+            "clean_artwork：只检查右图有没有附加的标题、价签、乱码或水印。左图的文字不计入；商品本身保留的原包装文字不计入。"
+            f"composition_ok：右图大致符合「{intent}」。只在商品被裁掉、位置明显偏离、或者留白被商品或醒目杂物占用时判 false。"
+            "如果只是商品略低、略小或空景稍多，且商品完整、文字预留区可用，判 true。"
+            f"商品备注：{anchors or '以左图为准'}。summary 用一句中文描述右图。只输出对应字段的 JSON。",
+            images=[comparison], purpose="critic_studio_photo",
+        )
+    except Exception:  # noqa: BLE001 — the original reference still anchors subsequent shots
+        log.warning("Studio photo check unavailable", exc_info=True)
+        return None
+    finally:
+        comparison.unlink(missing_ok=True)
 
 
 def _total(s: dict, has_ref: bool) -> float:

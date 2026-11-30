@@ -1,4 +1,4 @@
-export type FieldSource = "user_text" | "image" | "inferred" | "missing" | "user_edit";
+export type FieldSource = "user_text" | "user_form" | "image" | "inferred" | "missing" | "user_edit";
 export type TaskStatus = "pending" | "running" | "succeeded" | "failed";
 
 export interface Brief {
@@ -124,11 +124,14 @@ export interface Shot {
   end: number;
 }
 
+export type AspectRatio = "9:16" | "16:9";
+
 export interface Job {
   id: string;
   status: "pending" | "rendering" | "succeeded" | "failed";
   url: string | null;
   duration_sec: number | null;
+  aspect_ratio?: AspectRatio;
   warnings: string[];
   error: string;
   signature?: string;
@@ -191,6 +194,7 @@ export interface ProductionStatus extends ProductionEstimate {
 }
 
 export interface ProjectSettings {
+  aspect_ratio: AspectRatio;
   campaign_goal: string;
   target_shot_count: number;
   video_profile_id: string | null;
@@ -236,6 +240,8 @@ export interface FilmTemplate {
   subtitle_name: string;
   voice_key: string | null;
   cover_url: string | null;
+  covers?: Partial<Record<AspectRatio, string>>;
+  aspect_ratio?: AspectRatio;
   mine: boolean;
 }
 
@@ -275,6 +281,7 @@ export interface ProjectState {
     id: string;
     title: string;
     stage: string;
+    aspect_ratio_locked: boolean;
     platform: "xiaohongshu" | "douyin";
     campaign_goal: string;
     bgm_id: string;
@@ -285,6 +292,7 @@ export interface ProjectState {
     journal: JournalEntry[];
     publish_pack: PublishPack | DualPublishPack | null;
     publish_stale: boolean;
+    publish_cover_outdated?: boolean;
     subtitle_style: string;
     updated_at: string | null;
     production: ProductionStatus;
@@ -320,6 +328,7 @@ export interface ProjectSummary extends ProductionStatus {
   thumb: string | null;
   category: string;
   campaign_goal: string;
+  aspect_ratio: AspectRatio;
 }
 
 export interface ChecklistItem {
@@ -392,10 +401,12 @@ export interface PublishPack {
   hashtags: string[];
   issues: string[];
   cover_url: string | null;
+  landscape_cover_url?: string | null;
 }
 
 export interface DualPublishPack {
   douyin: PublishPack;
   xiaohongshu: PublishPack;
   signature: string;
+  cover_art_fallback?: boolean;
 }

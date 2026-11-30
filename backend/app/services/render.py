@@ -18,12 +18,13 @@ from uuid import uuid4
 from PIL import Image, ImageChops, ImageStat
 
 from ..config import MAX_SHOT_SECONDS, MAX_TOTAL, MIN_SHOT_SECONDS, MIN_TOTAL, STORAGE_DIR
+from ..framing import AspectRatio, PORTRAIT, frame_size
 from . import director, shop
 from .bootstrap_assets import bgm_path, sfx_path
 from .fonts import ensure_ass_font
 from .media import FFMPEG, FFmpegError, probe, run_ffmpeg, short_hash
-from .overlay import H, W, Layer, brand_palette, hook_layers, price_layer, read_metadata
-from .subtitles import SubLine, build_ass, char_times
+from .overlay import Layer, brand_palette, hook_layers, price_layer, read_metadata
+from .subtitles import SubLine, build_ass, char_times, product_accent
 
 TTS_OFFSET = 0.25
 VOICE_LEAD, VOICE_TAIL = 0.12, 0.23
@@ -138,7 +139,9 @@ def _offer_cue(segments: list[Segment], facts: dict) -> tuple[int, float]:
     return i, 0.45
 
 
-def _post_layers(segments: list[Segment], color: str, card_frame: Path | None) -> tuple[list[list[Layer]], float | None]:
+def _post_layers(segments: list[Segment], color: str, card_frame: Path | None,
+                 aspect_ratio: AspectRatio) -> tuple[list[list[Layer]], float | None]:
+    canvas = (0, 0, *frame_size(aspect_ratio))
     metadata = [read_metadata(s.overlay, "film") if s.overlay else {} for s in segments]
     facts = next((item for item in reversed(metadata) if item), {})
     layers: list[list[Layer]] = [[] for _ in segments]
@@ -159,19 +162,19 @@ def _post_layers(segments: list[Segment], color: str, card_frame: Path | None) -
             hook_end = min(hook_end, cue)
         layers[offer_index].append(price_layer(price, promo, color, cue, min(duration, cue + 2.55)))
     if has_hook:
-        layers[0][0:0] = hook_layers(facts, color, hook_end)
+        layers[0][0:0] = hook_layers(facts, color, hook_end, aspect_ratio=aspect_ratio)
     for i, (seg, info) in enumerate(zip(segments, metadata)):
         if seg.shot_id == "shop-card" and seg.source:
-            layers[i] = shop.card_layers(seg.source, facts, card_frame)
+            layers[i] = shop.card_layers(seg.source, facts, card_frame, aspect_ratio=aspect_ratio)
         elif seg.overlay and not info:
-            layers[i].append(Layer(seg.overlay, (0, 0, W, H), 0.15, seg.duration))
+            layers[i].append(Layer(seg.overlay, canvas, 0.15, seg.duration))
         elif badge := (info.get("badge") or "").strip():
             is_offer = (price and director.price_number(badge) == director.price_number(price)
                         and bool(director.price_number(price))) or (promo and badge in promo)
             if not info.get("outro") and not is_offer and i != offer_index:
                 start = hook_end if i == 0 and facts.get("name") else 0.15
                 if seg.duration - start > 0.35:
-                    layers[i].append(Layer(seg.overlay, (0, 0, W, H), start, seg.duration))
+                    layers[i].append(Layer(seg.overlay, canvas, start, seg.duration))
     offer_time = sum(seg.duration for seg in product_shots[:offer_index]) + cue if cue is not None else None
     return layers, offer_time
 
@@ -185,6 +188,7 @@ def _norm_segment(seg: Segment, length: float, w: int, h: int, crf: int, layers:
     if out.exists():
         return out
     base = f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},setsar=1"
+    scale_factor = min(w, h) / 1080
     frames = round(length * FPS) + 2
     zoom_frames = max(1, seg.duration * FPS - 1)
     center = f"x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':s={w}x{h}:fps={FPS},setsar=1"
@@ -196,7 +200,7 @@ def _norm_segment(seg: Segment, length: float, w: int, h: int, crf: int, layers:
         args += ["-i", str(seg.source)]
         if moving_backdrop:
             # The photo is blurred already. Animate the backdrop at preview resolution, then scale once for composition.
-            bw, bh = min(w, 540), min(h, 960)
+            bw, bh = (w, h) if scale_factor <= 0.5 else (w // 2, h // 2)
             zoom_center = center.replace(f"s={w}x{h}", f"s={bw}x{bh}")
             base = (f"zoompan=z='1+0.065*min(on/{zoom_frames:.3f},1)':d={frames}:{zoom_center},"
                     f"scale={w}:{h}:flags=bilinear")
@@ -223,7 +227,7 @@ def _norm_segment(seg: Segment, length: float, w: int, h: int, crf: int, layers:
     fc = [f"[0:v]{base},format=yuv420p[v0]"]
     for i, layer in enumerate(layers, 1):
         args += ["-i", str(layer.path)]
-        x, y, bw, bh = (round(v * w / W / 2) * 2 for v in layer.box)
+        x, y, bw, bh = (round(v * scale_factor / 2) * 2 for v in layer.box)
         # Static alpha can repeat its final frame through overlay's framesync instead of being recomputed.
         alpha_length = min(length, layer.end if layer.end is not None else layer.start + 0.25)
         if layer.intro_scale != 1.0 and layer.end is None:
@@ -236,7 +240,7 @@ def _norm_segment(seg: Segment, length: float, w: int, h: int, crf: int, layers:
         q = f"(clip((t-{layer.start:.4f})/0.36,0,1)-1)"
         ease = f"(2.7*pow({q},3)+1.7*pow({q},2))"
         left = str(x)
-        pos = f"{y}-{round(layer.rise * h / H)}*{ease}"
+        pos = f"{y}-{round(layer.rise * scale_factor)}*{ease}"
         if layer.intro_scale != 1.0:
             scale = f"1+{1.0 - layer.intro_scale:.3f}*{ease}"
             alpha += f",scale=w='2*round(iw*({scale})/2)':h='2*round(ih*({scale})/2)':flags=bilinear:eval=frame"
@@ -368,10 +372,12 @@ def _audio_mix(segments: list[Segment], starts: list[float], total: float, bgm_i
                 "-ac", "2", str(out)])
 
 
-def render(segments: list[Segment], bgm_id: str, kind: str, out_path: Path, subtitle_style: str = "classic") -> RenderResult:
+def render(segments: list[Segment], bgm_id: str, kind: str, out_path: Path, subtitle_style: str = "classic",
+           *, aspect_ratio: AspectRatio = PORTRAIT, caption_photo: Path | None = None) -> RenderResult:
     if not segments:
         raise ValueError("没有可渲染的镜头")
-    w, h, crf = (540, 960, 26) if kind == "preview" else (1080, 1920, 19)
+    w, h = frame_size(aspect_ratio, 540, 960) if kind == "preview" else frame_size(aspect_ratio)
+    crf = 26 if kind == "preview" else 19
     total = round(sum(s.duration for s in segments), 6)
     warnings: list[str] = []
     if kind == "export":
@@ -391,7 +397,7 @@ def render(segments: list[Segment], bgm_id: str, kind: str, out_path: Path, subt
     last_product = next((s for s in reversed(segments) if s.shot_id != "shop-card"), None)
     card_frame = (shop.product_frame(last_product.source, last_product.source_key, last_product.is_still)
                   if profile and last_product else None)
-    layers, offer_time = _post_layers(segments, color, card_frame)
+    layers, offer_time = _post_layers(segments, color, card_frame, aspect_ratio)
 
     # 1) normalized clips; all but the last extended by the transition overlap
     parts = []
@@ -401,7 +407,7 @@ def render(segments: list[Segment], bgm_id: str, kind: str, out_path: Path, subt
         moving_backdrop = bool(s.shot_id == "shop-card" and s.source and card_frame)
         normalized = s
         if moving_backdrop:
-            photo = shop.photo_backdrop(s.source, card_frame, color, s.is_mock)
+            photo = shop.photo_backdrop(s.source, card_frame, color, s.is_mock, aspect_ratio=aspect_ratio)
             normalized = replace(s, source=photo, source_key=photo.stem)
         parts.append(_norm_segment(normalized, s.duration + ext, w, h, crf, layers[i], moving_backdrop))
 
@@ -425,7 +431,9 @@ def render(segments: list[Segment], bgm_id: str, kind: str, out_path: Path, subt
             end_voice = (speech_tail + 0.35) if (words or s.tts_duration) else starts[i] + s.duration - 0.2
             end = min(starts[i] + s.duration - 0.05, max(end_voice, start + 1.2))
             lines.append(SubLine(max(starts[i], start), end, s.subtitle, words, s.keywords))
-        (work / "subs.ass").write_text(build_ass(lines, subtitle_style, brand_palette(color)[1]), encoding="utf-8")
+        accent = product_accent(caption_photo) or brand_palette(color)[1]
+        ass = build_ass(lines, subtitle_style, accent, aspect_ratio=aspect_ratio)
+        (work / "subs.ass").write_text(ass, encoding="utf-8")
         fonts_dir = ensure_ass_font()
         (work / "fonts").mkdir(exist_ok=True)
         font_link = work / "fonts" / "ShopFilmHeavy.ttf"

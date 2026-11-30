@@ -1,17 +1,16 @@
-"""Publish pack: the "last mile" after export — titles, post copy, hashtags and a 3:4 cover,
+"""Publish pack: the "last mile" after export — titles, post copy, hashtags and platform covers,
 all checked against the Product Lock facts and the ad-law extreme-word list."""
 from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
-from PIL import Image, ImageDraw
 from pydantic import BaseModel, Field
 
-from ..config import STORAGE_DIR
+from ..models import MediaAsset
 from . import director
-from .fonts import font, wrap_text
-from .media import abs_path, fit_cover, short_hash
+from .media import abs_path
 
 
 class PackOut(BaseModel):
@@ -100,66 +99,11 @@ async def make_copy(brief, concept, shots, shop: dict | None = None) -> dict:
     return {platform: _safe_copy(pack, brief, shop or {}) for platform, pack in packs.items()}
 
 
-def make_cover(db, project, shots, title: str, platform: str = "xiaohongshu") -> str | None:
-    """Compose a platform cover from the hero keyframe."""
-    from ..models import MediaAsset
-
-    brief = project.brief
-    pick = next((s for s in shots if s.shot_type == "hero" and s.keyframe_asset_id), None) or next(
-        (s for s in shots if s.keyframe_asset_id), None)
-    if not pick:
-        return None
-    src_path = abs_path(db.get(MediaAsset, pick.keyframe_asset_id))
-    if not src_path or not src_path.exists():
-        return None
-    W, H = 1080, 1920 if platform == "douyin" else 1440
-    with Image.open(src_path) as im:
-        img = fit_cover(im.convert("RGB"), (W, H))
-    d = ImageDraw.Draw(img, "RGBA")
-    for y in range(int(H * 0.5), H):
-        a = int(225 * ((y - H * 0.5) / (H * 0.5)) ** 1.5)
-        d.line([(0, y), (W, y)], fill=(38, 26, 18, a))
-    tf = font(92, "black")
-    lines = wrap_text(title, tf, W - 140)[:2]
-    y = H - 120 - 120 - len(lines) * 112
-    for ln in lines:
-        d.text((70, y), ln, font=tf, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(38, 26, 18, 160))
-        y += 112
-    chips = [x for x in [f"¥{director.price_number(brief.price_text)}" if director.price_number(brief.price_text) else "",
-                         brief.promo_text] if x]
-    x = 70
-    for c in chips:
-        f = font(48, "bold")
-        w = int(f.getlength(c)) + 56
-        d.rounded_rectangle([x, y + 24, x + w, y + 24 + 84], radius=42, fill=(201, 139, 58, 245))
-        d.text((x + 28, y + 36), c, font=f, fill=(255, 255, 255, 255))
-        x += w + 18
-    if brief.shop_name:
-        from PIL import ImageFilter
-
-        sf = font(48, "bold")
-        tw = int(sf.getlength(brief.shop_name))
-        dot_r = 10
-        pad_l, pad_r, box_h = 34, 38, 86
-        x0, y0 = 60, 56
-        x1, y1 = x0 + pad_l + dot_r * 2 + 18 + tw + pad_r, y0 + box_h
-        # Soft drop shadow behind shop pill so it pops cleanly over bright sunlit backgrounds
-        sh = Image.new("RGBA", img.size, (0, 0, 0, 0))
-        ImageDraw.Draw(sh).rounded_rectangle([x0, y0 + 8, x1, y1 + 8], radius=43, fill=(28, 18, 12, 115))
-        img = Image.alpha_composite(img.convert("RGBA"), sh.filter(ImageFilter.GaussianBlur(14)))
-        d = ImageDraw.Draw(img, "RGBA")
-        d.rounded_rectangle(
-            [x0, y0, x1, y1],
-            radius=43,
-            fill=(46, 30, 20, 232),
-            outline=(255, 246, 232, 210),
-            width=3,
-        )
-        cx, cy = x0 + pad_l + dot_r, (y0 + y1) // 2
-        d.ellipse([cx - dot_r, cy - dot_r, cx + dot_r, cy + dot_r], fill=(217, 152, 66, 255))
-        d.text((cx + dot_r + 18, y0 + 16), brief.shop_name, font=sf, fill=(255, 252, 246, 255))
-        img = img.convert("RGB")
-    out = STORAGE_DIR / "covers" / f"pub_{project.id}_{short_hash('v3', platform, title, brief.shop_name, pick.keyframe_asset_id, chips)}.jpg"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    img.save(out, quality=92)
-    return "/media/" + out.relative_to(STORAGE_DIR).as_posix()
+def cover_source(db, shots) -> Path | None:
+    ordered = sorted(shots, key=lambda shot: shot.shot_type != "hero")
+    for shot in ordered:
+        if shot.keyframe_asset_id:
+            path = abs_path(db.get(MediaAsset, shot.keyframe_asset_id))
+            if path and path.is_file():
+                return path
+    return None

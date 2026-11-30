@@ -13,6 +13,7 @@ import httpx
 from PIL import Image
 
 from ...config import STORAGE_DIR, settings
+from ...framing import LANDSCAPE, PORTRAIT, frame_size
 from ..archive import archive_media, archive_video_submission
 from ..media import run_ffmpeg
 from ..model_registry import ModelProfile, resolve_api_key
@@ -67,14 +68,17 @@ def _mock_watermark() -> Path:
 
 def _render_mock(job: dict, out: Path) -> None:
     frames = int(job["duration"] * 30)
+    with Image.open(job["first_frame"]) as im:
+        ratio = LANDSCAPE if im.width > im.height else PORTRAIT
+    w, h = frame_size(ratio, 720, 1280)
     if job.get("motion", 0) % 2 == 0:
-        zp = f"zoompan=z='1+0.16*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=720x1280:fps=30"
+        zp = f"zoompan=z='1+0.16*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=30"
     else:
-        zp = f"zoompan=z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{frames})':d={frames}:s=720x1280:fps=30"
+        zp = f"zoompan=z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{frames})':d={frames}:s={w}x{h}:fps=30"
     tmp = out.with_suffix(".part.mp4")
     run_ffmpeg([
         "-i", job["first_frame"], "-i", str(_mock_watermark()),
-        "-filter_complex", f"[0:v]scale=1440:2560,{zp}[v];[v][1:v]overlay=W-w-10:120,format=yuv420p",
+        "-filter_complex", f"[0:v]scale={2*w}:{2*h}:force_original_aspect_ratio=increase,crop={2*w}:{2*h},{zp}[v];[v][1:v]overlay=W-w-10:120,format=yuv420p",
         "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", str(tmp),
     ])
     tmp.replace(out)
@@ -172,6 +176,7 @@ class ArkSeedanceVideo(VideoProvider):
                 "content": content,
                 "duration": duration,
                 "resolution": self.resolution,
+                "ratio": "adaptive",
                 "watermark": False,
                 "generate_audio": generate_audio,
             }
@@ -322,16 +327,12 @@ class MiniMaxVideo(VideoProvider):
             "content": content,
             "resolution": self.resolution,
             "duration": int(duration),
-            "ratio": "9:16",          # ignored for image-to-video (follows the 9:16 keyframe), kept explicit
             "generate_audio": generate_audio,
             "response_format": "flat",
         }
         url = f"{self._base()}/v2/video_generation"
         async with httpx.AsyncClient(timeout=120) as client:
             r = await post_retry_connect(client, url, headers=self._headers(), json=payload)
-            if r.status_code == 400 and "ratio" in r.text.lower():
-                payload.pop("ratio", None)
-                r = await post_retry_connect(client, url, headers=self._headers(), json=payload)
         if r.status_code >= 400:
             hint = ""
             if r.status_code == 401:

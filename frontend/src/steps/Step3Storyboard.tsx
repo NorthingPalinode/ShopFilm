@@ -1,4 +1,4 @@
-import { filmDuration, shotDescription, timeRange } from "../lib/production";
+import { aspectCss, filmDuration, shotDescription, timeRange } from "../lib/production";
 import clsx from "clsx";
 import {
   AlertTriangle,
@@ -22,7 +22,7 @@ import { ProfileMenu, ProjectVideoMenu, ProjectVoiceMenu, ShotCountMenu } from "
 import { Badge, Button, Card, Counter, Modal, Spinner, errMsg, inputCls, toast } from "../components/ui";
 import { api } from "../lib/api";
 import { useDebounced, useProjectAction } from "../lib/hooks";
-import type { ProjectState, Shot } from "../lib/types";
+import type { AspectRatio, ProjectState, Shot } from "../lib/types";
 import { useQueryClient } from "@tanstack/react-query";
 
 export const SHOT_TYPE: Record<Shot["shot_type"], string> = {
@@ -67,7 +67,7 @@ export default function Step3Storyboard({ data, onNext }: { data: ProjectState; 
 
   return (
     <div>
-      <h2 className="mb-4 text-2xl font-extrabold">分镜与首帧审核</h2>
+      <h2 className="studio-panel-title mb-4 text-2xl font-extrabold">分镜与首帧审核</h2>
       <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-border-warm bg-accent-soft/55 p-3 text-sm">
         <b className="flex items-center gap-1.5"><ShieldCheck className="size-4 text-success" />{data.brief.is_locked ? "商品事实已锁定" : "商品事实待确认"}</b>
         {[data.brief.name, data.brief.price_text, data.brief.promo_text].filter(Boolean).map((text, i) => <span className="border-l border-strong pl-3 text-secondary" key={i}>{text}</span>)}
@@ -104,6 +104,7 @@ export default function Step3Storyboard({ data, onNext }: { data: ProjectState; 
           <ShotCard
             key={s.id}
             shot={s}
+            ratio={data.project.aspect_ratio}
             soundOnly={soundOnly}
             projectId={id}
             chips={data.edit_chips}
@@ -158,7 +159,7 @@ function ConfirmSummary({ data }: { data: ProjectState }) {
   const n = data.shots.length;
   const soundOnly = data.project.sound_only;
   const rows: [string, string][] = [
-    ["镜头", `${n} 个 · ${soundOnly || data.shots.every((s) => s.voice_timed && !s.tts_stale) ? filmDuration(data.total_duration + data.end_card_seconds, data.end_card_seconds > 0) : `每幕约 ${data.narration_target} 字`}`],
+    ["镜头", `${n} 个 · ${soundOnly || data.shots.every((s) => s.voice_timed && !s.tts_stale) ? filmDuration(data.total_duration + data.end_card_seconds, data.end_card_seconds > 0, data.project.aspect_ratio) : `每幕约 ${data.narration_target} 字`}`],
     ["视频模型", import.meta.env.DEV || !data.providers.video.is_mock ? data.project.production.model : "视频拍摄"],
     ["预计耗时", "约 " + timeRange(data.project.production.min_seconds, data.project.production.max_seconds)],
     ["声音", soundOnly ? "音效与背景音乐" : "配音与背景音乐，画面按口播长短安排"],
@@ -176,7 +177,7 @@ function ConfirmSummary({ data }: { data: ProjectState }) {
       <div className="mt-3 grid grid-cols-4 gap-2">
         {data.shots.map((s) => (
           <div key={s.id} className="overflow-hidden rounded-lg border border-border-warm">
-            {s.keyframe_url && <img src={s.keyframe_url} className="aspect-[9/16] w-full object-cover" alt="" />}
+            {s.keyframe_url && <img src={s.keyframe_url} className="w-full object-cover" style={{ aspectRatio: aspectCss(data.project.aspect_ratio) }} alt="" />}
             <div className="truncate px-1.5 py-1 text-[11px] text-muted">
               {s.order_index + 1}. {s.title} {(soundOnly || s.voice_timed && !s.tts_stale) ? `· ${s.duration_sec.toFixed(1)} 秒` : ""}
             </div>
@@ -279,6 +280,7 @@ export function useShotDraft(shot: Shot, projectId: string) {
 
 function ShotCard({
   shot,
+  ratio,
   soundOnly,
   projectId,
   chips,
@@ -287,6 +289,7 @@ function ShotCard({
   onDelete,
 }: {
   shot: Shot;
+  ratio: AspectRatio;
   soundOnly: boolean;
   projectId: string;
   chips: string[];
@@ -342,8 +345,8 @@ function ShotCard({
 
   return (
     <Card className={clsx("flex flex-col overflow-hidden", shot.keyframe_approved && "ring-1 ring-success/40")}>
-      <div className="relative aspect-[9/16] max-h-[290px] bg-subtle">
-        {shot.keyframe_url && <img src={shot.keyframe_url} className={clsx("size-full object-cover transition", busy && "opacity-40")} alt="" />}
+      <div className="relative max-h-[290px] bg-subtle" style={{ aspectRatio: aspectCss(ratio) }}>
+        {shot.keyframe_url && <img src={shot.keyframe_url} className={clsx("absolute inset-0 size-full object-contain transition", busy && "opacity-40")} alt="" />}
         {busy && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-coffee">
             {!shot.keyframe_url && <div className="skeleton absolute inset-0" />}
@@ -472,6 +475,7 @@ function ShotCard({
 
         {kt?.status === "succeeded" && kt.critic && shot.keyframe_url && (
           <CriticBox
+            ratio={ratio}
             shot={shot}
             onFix={(fix) => {
               setFb(fix);
@@ -592,7 +596,7 @@ function VoiceButton({ url, duration }: { url: string | null; duration: number |
   );
 }
 
-function CriticBox({ shot, onFix, onChoose }: { shot: Shot; onFix: (fix: string) => void; onChoose: (assetId: string) => void }) {
+function CriticBox({ shot, ratio, onFix, onChoose }: { shot: Shot; ratio: AspectRatio; onFix: (fix: string) => void; onChoose: (assetId: string) => void }) {
   const kt = shot.keyframe_task!;
   const c = kt.critic!;
   const cands = kt.candidates ?? [];
@@ -631,7 +635,7 @@ function CriticBox({ shot, onFix, onChoose }: { shot: Shot; onFix: (fix: string)
                     className={clsx("relative w-14 overflow-hidden rounded-md border-2", i === activeIdx ? "border-coffee" : "border-transparent opacity-70 hover:opacity-100")}
                     title={i === activeIdx ? "当前使用" : "改用这张"}
                   >
-                    {x.url && <img src={x.url} className="aspect-[9/16] w-full object-cover" alt="" />}
+                    {x.url && <img src={x.url} className="w-full object-cover" style={{ aspectRatio: aspectCss(ratio) }} alt="" />}
                     <span className="absolute inset-x-0 bottom-0 bg-black/55 text-center text-[10px] text-surface">{s2?.total.toFixed(1) ?? "—"}</span>
                   </button>
                 );

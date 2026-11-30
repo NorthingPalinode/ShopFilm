@@ -1,4 +1,5 @@
-import { GOALS } from "../lib/production";
+import { aspectLabel, DEFAULT_ASPECT_RATIO, GOALS } from "../lib/production";
+import { AspectRatioControl } from "../components/AspectRatioControl";
 import { DirectorProgress } from "../components/DirectorProgress";
 import { ProfileMenu, ShotCountMenu } from "../components/ProductionControls";
 import clsx from "clsx";
@@ -11,6 +12,7 @@ import type { FieldSource, ProjectState } from "../lib/types";
 
 const SOURCE: Record<FieldSource, { text: string; tone: "ok" | "ai" | "warn" | "bad" | "brew" }> = {
   user_text: { text: "来自你的原话", tone: "ok" },
+  user_form: { text: "来自手动填写", tone: "ok" },
   image: { text: "AI 识别自图片", tone: "ai" },
   inferred: { text: "AI 推测，请确认", tone: "warn" },
   missing: { text: "没找到，请补充", tone: "bad" },
@@ -18,7 +20,7 @@ const SOURCE: Record<FieldSource, { text: string; tone: "ok" | "ai" | "warn" | "
 };
 
 function SourceTag({ s }: { s?: FieldSource }) {
-  if (!s) return null;
+  if (!s || !Object.hasOwn(SOURCE, s)) return null;
   const m = SOURCE[s];
   return <Badge tone={m.tone}>{m.text}</Badge>;
 }
@@ -82,7 +84,7 @@ export default function Step1Input({ data, onNext }: { data: ProjectState; onNex
     <div className="grid gap-6 lg:grid-cols-[1fr_1.1fr]">
       {/* ---------------- left: input */}
       <Card className="p-6">
-        <h2 className="text-lg font-semibold text-coffee">告诉导演你要宣传什么</h2>
+        <h2 className="studio-panel-title text-xl font-bold text-coffee">告诉导演你要宣传什么</h2>
         <p className="mt-1 text-[13px] text-muted">传几张商品照片，再用一句大白话说出你的想法就够了。</p>
 
         <div className="mt-6">
@@ -138,6 +140,15 @@ export default function Step1Input({ data, onNext }: { data: ProjectState; onNex
           <Label>宣传目标</Label>
           <Seg value={data.project.campaign_goal} options={GOALS.map(([key, label]) => [key, label])} onChange={(v) => patch.mutate({ campaign_goal: v })} />
         </div>
+        <div className="mt-5">
+          <Label>视频画幅</Label>
+          {data.project.aspect_ratio_locked ? (
+            <p className="text-sm text-muted">{aspectLabel(data.project.aspect_ratio)} · 已锁定，复用作品后可切换</p>
+          ) : (
+            <AspectRatioControl value={data.project.aspect_ratio ?? DEFAULT_ASPECT_RATIO} disabled={patch.isPending}
+              onChange={(aspect_ratio) => patch.mutate({ aspect_ratio })} />
+          )}
+        </div>
 
         <div className="mt-5 flex flex-wrap items-center gap-2">
           <ShotCountMenu count={data.project.target_shot_count} durations={data.project.production.duration_options} choose={(target_shot_count) => patch.mutate({ target_shot_count })} />
@@ -154,7 +165,7 @@ export default function Step1Input({ data, onNext }: { data: ProjectState; onNex
       <Card className={clsx("p-6 transition", analyzed ? "bg-surface" : "bg-surface/60")}>
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-lg font-semibold text-coffee">
+            <h2 className="studio-panel-title flex items-center gap-2 text-xl font-bold text-coffee">
               <ShieldCheck className="size-5 text-coffee" /> 商品事实锁 Product Lock
             </h2>
             <p className="mt-1 text-[13px] leading-relaxed text-muted">

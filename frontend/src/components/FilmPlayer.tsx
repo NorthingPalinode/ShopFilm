@@ -1,6 +1,6 @@
 import { Check, Film, Maximize, Minimize, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Job, Task } from "../lib/types";
+import type { AspectRatio, Job, Task } from "../lib/types";
 import { Badge, Button, Spinner } from "./ui";
 import "./FilmPlayer.css";
 
@@ -18,11 +18,12 @@ function clock(seconds: number) {
   return `${Math.floor(rounded / 60)}:${String(rounded % 60).padStart(2, "0")}`;
 }
 
-export function FilmPlayer({ preview, poster, shots, updating }: {
+export function FilmPlayer({ preview, poster, shots, updating, ratio }: {
   preview: Job;
   poster?: string;
   shots: FilmShot[];
   updating: boolean;
+  ratio: AspectRatio;
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -76,7 +77,7 @@ export function FilmPlayer({ preview, poster, shots, updating }: {
 
   return (
     <>
-      <div ref={frame} className="film-stage" aria-label="成片播放器">
+      <div ref={frame} className="film-stage" data-wide={ratio === "16:9"} aria-label="成片播放器">
         <div className="film-stage__screen">
           <video
             ref={video}

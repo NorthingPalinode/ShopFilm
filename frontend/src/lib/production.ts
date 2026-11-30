@@ -1,4 +1,13 @@
-import type { ProjectSummary, Shot } from "./types";
+import type { AspectRatio, FilmTemplate, ProjectSummary, Shot } from "./types";
+
+export const DEFAULT_ASPECT_RATIO: AspectRatio = "9:16";
+export const ASPECT_RATIOS = [DEFAULT_ASPECT_RATIO, "16:9"] as const;
+export const aspectLabel = (ratio: AspectRatio = DEFAULT_ASPECT_RATIO) =>
+  ratio === "16:9" ? "横屏 16:9" : "竖屏 9:16";
+export const aspectCss = (ratio: AspectRatio = DEFAULT_ASPECT_RATIO) => ratio.replace(":", " / ");
+export const templateCover = (template: FilmTemplate, ratio: AspectRatio) => template.covers?.[ratio] ?? template.cover_url;
+export const templateCreateUrl = (template: FilmTemplate, ratio: AspectRatio) =>
+  `/create?${new URLSearchParams({ template: template.id, ratio })}`;
 
 export const GOALS = [
   ["new_launch", "新品上市"],
@@ -20,9 +29,9 @@ export function timeRange(min: number, max: number) {
   return `${lower === upper ? lower : `${lower}–${upper}`} 分钟`;
 }
 
-export function filmDuration(seconds: number, includesEndCard: boolean | null) {
+export function filmDuration(seconds: number, includesEndCard: boolean | null, ratio?: AspectRatio) {
   const card = includesEndCard === null ? "" : includesEndCard ? " · 含门店卡" : " · 不含门店卡";
-  return `约 ${Math.round(seconds)} 秒 · 竖屏 9:16${card}`;
+  return `约 ${Math.round(seconds)} 秒 · ${aspectLabel(ratio)}${card}`;
 }
 
 export function shotDescription(shot: Shot) {

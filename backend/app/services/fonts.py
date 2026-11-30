@@ -18,6 +18,11 @@ def font(size: int, weight: str = "regular") -> ImageFont.FreeTypeFont:
     return f
 
 
+@lru_cache(maxsize=32)
+def serif_font(size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(str(FONT_PATH.with_name("NotoSerifSC-SemiBold.otf")), size)
+
+
 def wrap_text(text: str, fnt: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
     """Greedy CJK-friendly wrapping by measured width."""
     lines: list[str] = []

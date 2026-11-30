@@ -1,4 +1,4 @@
-"""Keyframe image generation: reference image(s) -> 9:16 keyframe with permanent archiving."""
+"""Keyframe image generation with permanent archiving."""
 from __future__ import annotations
 
 import asyncio
@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 from PIL import Image, ImageDraw, ImageFilter
 
+from ...framing import LANDSCAPE, PORTRAIT, frame_size
 from ..archive import archive_media
 from ..fonts import font, wrap_text
 from ..media import fit_cover
@@ -32,6 +33,7 @@ class ImageProvider:
     name = "base"
     is_mock = False
     model = ""
+    supports_references = False
 
     async def generate(self, prompt: str, refs: list[Path], out_path: Path, ctx: dict) -> None:
         raise NotImplementedError
@@ -66,7 +68,7 @@ class MockImage(ImageProvider):
         await asyncio.to_thread(self._render, refs, out_path, ctx)
 
     def _render(self, refs, out_path: Path, ctx: dict):
-        W, H = KEYFRAME_SIZE
+        W, H = frame_size(ctx.get("aspect_ratio", PORTRAIT), *KEYFRAME_SIZE)
         palette = ctx.get("palette") or ["#F3E6D3", "#C98B3A"]
         c0, c1 = _hex(palette[0]), _hex(palette[1] if len(palette) > 1 else palette[0])
         bg = Image.new("RGB", (W, H))
@@ -83,10 +85,11 @@ class MockImage(ImageProvider):
                     back = fit_cover(src, (W, H)).filter(ImageFilter.GaussianBlur(26))
                     bg = Image.blend(bg, back, 0.55)
                     crop_box = (src.width * 0.2, src.height * (0.25 + 0.1 * (idx % 2)), src.width * 0.8, src.height * (0.75 + 0.05 * (idx % 2)))
-                    inner = fit_cover(src.crop(tuple(int(v) for v in crop_box)), (880, 1240))
+                    inner_size = (1240, 680) if W > H else (880, 1240)
+                    inner = fit_cover(src.crop(tuple(int(v) for v in crop_box)), inner_size)
                     mask = Image.new("L", inner.size, 0)
                     ImageDraw.Draw(mask).rounded_rectangle([0, 0, *inner.size], radius=48, fill=255)
-                    bg.paste(inner, (100, 300), mask)
+                    bg.paste(inner, ((W - inner.width) // 2, 255 if W > H else 300), mask)
                 else:
                     bg = Image.blend(bg, fit_cover(src, (W, H)), 0.85)
         draw = ImageDraw.Draw(bg, "RGBA")
@@ -113,6 +116,7 @@ class ArkSeedreamImage(ImageProvider):
         self.name = profile.provider_label or "ark_image"
         self.is_mock = False
         self.model = profile.model
+        self.supports_references = profile.provider_type == "ark_image"
 
     async def generate(self, prompt, refs, out_path, ctx):
         key = resolve_api_key(self.profile)
@@ -123,7 +127,12 @@ class ArkSeedreamImage(ImageProvider):
         base = self.profile.base_url.rstrip("/")
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
-        size = (self.profile.extra or {}).get("size") or "1440x2560"
+        size = ctx.get("requested_size") or (self.profile.extra or {}).get("size") or "1440x2560"
+        ratio = ctx.get("aspect_ratio", PORTRAIT)
+        output_size = ctx.get("output_size") or frame_size(ratio, *KEYFRAME_SIZE)
+        if ratio == LANDSCAPE and (match := re.fullmatch(r"(\d+)[xX×](\d+)", str(size))):
+            width, height = map(int, match.groups())
+            size = f"{max(width, height)}x{min(width, height)}"
         body: dict = {
             "model": self.profile.model,
             "prompt": prompt,
@@ -131,7 +140,7 @@ class ArkSeedreamImage(ImageProvider):
             "response_format": "url",
             "watermark": False,
         }
-        if refs and self.profile.provider_type == "ark_image":
+        if refs and self.supports_references:
             imgs = [image_data_url(p) for p in refs[:4]]
             body["image"] = imgs if len(imgs) > 1 else imgs[0]
             # Only Seedream 4.x uses sequential_image_generation; Seedream 5.0/5.5 reject it
@@ -189,14 +198,14 @@ class ArkSeedreamImage(ImageProvider):
                 "size_requested": body.get("size"),
                 "refs": [str(p) for p in refs],
                 "ctx": ctx,
-                "kind": "keyframe_raw",
+                "kind": ctx.get("purpose", "keyframe") + "_raw",
             },
             tag=f"{out_path.stem}_raw",
         )
 
         def _normalize():
             with Image.open(raw) as im:
-                fit_cover(im.convert("RGB"), KEYFRAME_SIZE).save(out_path)
+                fit_cover(im.convert("RGB"), output_size).save(out_path)
             raw.unlink(missing_ok=True)
 
         await asyncio.to_thread(_normalize)
@@ -210,7 +219,7 @@ class ArkSeedreamImage(ImageProvider):
                 "prompt": prompt,
                 "refs": [str(p) for p in refs],
                 "ctx": ctx,
-                "kind": "keyframe_1080x1920",
+                "kind": ctx.get("purpose", "keyframe") + "_" + "x".join(map(str, output_size)),
             },
             tag=out_path.stem,
         )

@@ -18,7 +18,7 @@ const SLOT_META: { slot: ModelSlot; title: string; subtitle: string; defaultType
   {
     slot: "image",
     title: "2. 分镜首帧生图",
-    subtitle: "参考商品实拍图生成风格统一的高清 9:16 分镜首帧",
+    subtitle: "按项目画幅生成风格统一的高清分镜首帧",
     defaultType: "ark_image",
     defaultBase: "https://ark.cn-beijing.volces.com/api/plan/v3",
     placeholderModel: "例如 doubao-seedream-5.5",

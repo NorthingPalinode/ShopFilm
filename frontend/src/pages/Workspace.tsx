@@ -3,10 +3,10 @@ import { AlertTriangle, Check, Clapperboard, WandSparkles } from "lucide-react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { DirectorJournal } from "../components/DirectorJournal";
 import { StyleBibleButton } from "../components/StyleBibleBar";
-import { Badge, Button, Spinner, errMsg } from "../components/ui";
+import { Badge, Button, PageHeading, Spinner, errMsg } from "../components/ui";
 import { api } from "../lib/api";
 import { useProject, useProjectAction } from "../lib/hooks";
-import { STEPS } from "../lib/production";
+import { aspectLabel, STEPS } from "../lib/production";
 import type { ProjectState } from "../lib/types";
 import Step1Input from "../steps/Step1Input";
 import Step2Concepts from "../steps/Step2Concepts";
@@ -27,20 +27,17 @@ export default function Workspace() {
   const { data, isPending, error, refetch } = useProject(id);
   const go = (step: number) => setParams({ step: String(step) });
   const autopilot = useProjectAction(id, () => api.autopilot(id));
-  if (!data) return <main className="app-width py-8">{isPending ? <p className="studio-message" role="status"><Spinner /> 正在加载草稿…</p> : <div className="studio-message"><p>加载失败 · {errMsg(error)}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>重试</Button></div>}</main>;
+  if (!data) return <main className="app-width studio-page py-8">{isPending ? <p className="studio-message" role="status"><Spinner /> 正在加载草稿…</p> : <div className="studio-message"><p>加载失败 · {errMsg(error)}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>重试</Button></div>}</main>;
 
   const reach = maxStep(data);
   const active = Math.max(1, Math.min(Number(params.get("step")) || reach, reach));
   return (
-    <main className="app-width pb-20">
-      <div className="page-head flex flex-wrap items-center gap-2">
-        <h1>{data.project.title}</h1>
-        <Badge tone="brew"><Clapperboard className="size-3.5" /> 导演模式</Badge>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+    <main className="app-width studio-page pb-20">
+      <PageHeading title={data.project.title} icon={Clapperboard} status={<Badge tone="brew">导演模式 · {aspectLabel(data.project.aspect_ratio)}</Badge>}
+        actions={(active >= 2 && data.style_bible) || data.preview?.status === "succeeded" ? <>
           {active >= 2 && data.style_bible && <StyleBibleButton style={data.style_bible} />}
-          {data.preview?.status === "succeeded" && <Link to={`/film/${id}`} className="text-sm text-secondary underline">成片与发布</Link>}
-        </div>
-      </div>
+          {data.preview?.status === "succeeded" && <Link to={`/film/${id}`} className="studio-primary-link">成片与发布</Link>}
+        </> : undefined} />
       <nav aria-label="导演步骤" className="director-steps scrollbar-thin">
         {STEPS.map((label, i) => {
           const step = i + 1;

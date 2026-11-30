@@ -224,7 +224,7 @@ def builtin_presets() -> list[ModelProfile]:
             env_key_name="ark_api_key",
             extra={"resolution": "720p", "supports_last_frame": True, "int_duration": True},
             is_preset=True,
-            description="2.5 最新高速高性价比版，画质接近旗舰、速度翻倍，支持首尾帧与 9:16 竖屏",
+            description="2.5 高速版，支持首尾帧，视频画幅跟随首帧",
         ),
         ModelProfile(
             id="preset_ark_seedance_25_pro",
@@ -237,7 +237,7 @@ def builtin_presets() -> list[ModelProfile]:
             env_key_name="ark_api_key",
             extra={"resolution": "720p", "supports_last_frame": True, "int_duration": True},
             is_preset=True,
-            description="Seedance 2.5 旗舰满血版（最高 720p，导出时自动叠加 1080×1920 高清贴片），适合拍最终参赛成片",
+            description="Seedance 2.5 旗舰满血版（最高 720p，导出时自动叠加等画幅高清贴片），适合拍最终参赛成片",
         ),
         ModelProfile(
             id="preset_ark_seedance_20_fast",
@@ -606,7 +606,7 @@ def serialize_profile(p: ModelProfile) -> dict:
     d = asdict(p)
     d.pop("api_key", None)
     d["has_api_key"] = bool(resolved_key)
-    d["api_key_masked"] = _mask_key(resolved_key)
+    d["api_key_masked"] = "" if settings.public_guest else _mask_key(resolved_key)
     d["key_source"] = "custom" if p.api_key else ("env" if resolved_key else "missing")
     if p.slot == "video":
         options = video_options(p)

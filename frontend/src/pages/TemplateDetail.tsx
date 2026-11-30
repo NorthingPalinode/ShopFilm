@@ -1,18 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { TemplatePreview } from "../components/TemplatePreview";
 import { Button, Spinner } from "../components/ui";
 import { api } from "../lib/api";
+import { DEFAULT_ASPECT_RATIO, templateCreateUrl } from "../lib/production";
 
 export default function TemplateDetail() {
   const { id } = useParams();
+  const [params, setParams] = useSearchParams();
   const catalog = useQuery({ queryKey: ["templates"], queryFn: api.templates });
   const template = catalog.data?.find((item) => item.id === id);
-  return <main className="app-width pb-18">
+  const requested = params.get("ratio");
+  const ratio = requested === "16:9" || requested === "9:16" ? requested : template?.aspect_ratio ?? DEFAULT_ASPECT_RATIO;
+  return <main className="app-width studio-page pb-18">
     <Link to="/library" className="studio-back"><ArrowLeft className="size-4" /> 返回素材模板库</Link>
-    {template ? <TemplatePreview template={template}>
-      <Link to={`/create?template=${encodeURIComponent(template.id)}`} className="studio-primary-link">
+    {template ? <TemplatePreview template={template} ratio={ratio} onRatioChange={(value) => setParams({ ratio: value }, { replace: true })}>
+      <Link to={templateCreateUrl(template, ratio)} className="studio-primary-link">
         用这个模板 <ArrowRight className="size-4" />
       </Link>
     </TemplatePreview> : catalog.isPending

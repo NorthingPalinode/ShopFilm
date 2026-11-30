@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock, ImagePlus, MapPin, QrCode, Store } from "lucide-react";
+import { Clock, Film, ImagePlus, MapPin, QrCode, Store } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Badge, Button, Card, errMsg, inputCls, Spinner, toast } from "../components/ui";
+import { Badge, Button, Card, PageHeading, errMsg, inputCls, Spinner, toast } from "../components/ui";
 import { api } from "../lib/api";
 import type { ShopProfile } from "../lib/types";
 
@@ -39,7 +39,7 @@ function ShopForm({ initial }: { initial: ShopProfile & { end_card_seconds?: num
     onError: (error) => toast(errMsg(error)),
   });
   const imageControl = (kind: "logo" | "qr", label: string, text: string) => (
-    <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-xl border border-border-warm p-3 hover:border-strong">
+    <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-xl border border-border-warm bg-surface/75 p-3 hover:border-strong focus-within:border-coffee">
       <span className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-xl bg-accent-soft text-coffee">
         {profile[kind === "logo" ? "logo_url" : "qr_url"] ? <img className="size-full object-contain" src={profile[kind === "logo" ? "logo_url" : "qr_url"]!} alt="" /> : kind === "logo" ? <ImagePlus className="size-5" /> : <QrCode className="size-5" />}
       </span>
@@ -51,6 +51,7 @@ function ShopForm({ initial }: { initial: ShopProfile & { end_card_seconds?: num
   return (
     <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(230px,.62fr)] lg:gap-5">
       <Card className="studio-surface p-4 sm:p-6">
+        <h2 className="studio-panel-title mb-4 flex items-center gap-2 text-xl font-extrabold"><Store aria-hidden="true" className="size-5 text-coffee" />店铺信息</h2>
         <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); save.mutate(); }}>
           {imageControl("logo", "店铺 Logo", "正方形最好，会自动取品牌色")}
           <div className="grid gap-3 sm:grid-cols-2">
@@ -73,7 +74,7 @@ function ShopForm({ initial }: { initial: ShopProfile & { end_card_seconds?: num
         </form>
       </Card>
       <Card className="studio-surface p-4 sm:p-6 md:sticky md:top-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-1.5"><h2 className="text-xl font-extrabold">门店卡预览</h2><Badge>{profile.auto_end_card ? `结尾 ${cardSeconds} 秒` : "已关闭片尾卡"}</Badge></div>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-1.5"><h2 className="studio-panel-title flex items-center gap-2 text-xl font-extrabold"><Film aria-hidden="true" className="size-5 text-coffee" />门店卡预览</h2><Badge>{profile.auto_end_card ? `结尾 ${cardSeconds} 秒` : "已关闭片尾卡"}</Badge></div>
         <div className="relative mx-auto flex aspect-[9/16] max-w-[300px] items-center overflow-hidden rounded-lg bg-canvas p-[6%] text-center shadow-popover">
           <div className="absolute inset-x-0 top-0 h-[34%]" style={{ background: profile.brand_color }} />
           <div className="relative flex h-[74%] w-full flex-col items-center rounded-lg bg-surface px-3 pt-5 pb-3">
@@ -97,9 +98,8 @@ function ShopForm({ initial }: { initial: ShopProfile & { end_card_seconds?: num
 
 export default function Shop() {
   const query = useQuery({ queryKey: ["shop"], queryFn: api.shop });
-  return <main className="app-width pb-18">
-    <h1 className="studio-page-title">店铺资料</h1>
-    <p className="studio-page-description">管理招牌、营业信息和短片结尾的门店卡。</p>
+  return <main className="app-width studio-page pb-18">
+    <PageHeading title="店铺资料" icon={Store} detail="管理招牌、营业信息和短片结尾的门店卡。" />
     {query.data ? <ShopForm initial={query.data} /> : query.isPending ? <p className="studio-message" role="status"><Spinner /> 正在加载店铺资料…</p> : <div className="studio-message"><p>无法加载店铺资料 · {errMsg(query.error)}</p><Button size="sm" variant="outline" onClick={() => void query.refetch()}>重试</Button></div>}
   </main>;
 }

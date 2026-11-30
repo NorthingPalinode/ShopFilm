@@ -8,8 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import ASSETS_DIR, BASE_DIR, STORAGE_DIR, ensure_dirs, settings
+from .config import ASSETS_DIR, BASE_DIR, STORAGE_DIR, STORAGE_SUBDIRS, ensure_dirs, settings
 from .db import Base, engine, ensure_columns
+from .guest_access import guard_guest_access
 from .routers.api import router
 from .routers.quick import router as quick_router
 from .routers.share import router as share_router
@@ -39,6 +40,8 @@ app.add_middleware(
 app.include_router(router)
 app.include_router(quick_router)
 app.include_router(share_router)
+if settings.public_guest:
+    app.middleware("http")(guard_guest_access)
 
 
 @app.middleware("http")
@@ -54,7 +57,8 @@ async def restrict_lan_to_shares(request: Request, call_next):
 
 
 ensure_dirs()
-app.mount("/media", StaticFiles(directory=STORAGE_DIR), name="media")
+for directory in STORAGE_SUBDIRS:
+    app.mount(f"/media/{directory}", StaticFiles(directory=STORAGE_DIR / directory))
 app.mount("/builtin", StaticFiles(directory=ASSETS_DIR), name="builtin")
 
 # Serve the built frontend (frontend/dist) when present, for one-command demos.

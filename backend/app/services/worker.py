@@ -19,15 +19,17 @@ from sqlalchemy import select
 from ..config import STORAGE_DIR, settings
 from ..db import session_scope
 from ..models import CreativeBrief, ExportJob, GenerationTask, MediaAsset, Project, Shot, new_id, now
-from . import director, journal, shop, shot_recipes, video_qc
+from . import director, journal, product_photo, shop, shot_recipes, video_qc
 from .archive import archive_media
-from .media import abs_path, register_asset, short_hash
+from .media import abs_path, register_asset, rel, short_hash
 from .overlay import ensure_overlay, overlay_has_content
 from .providers import get_image_provider, get_tts_provider, get_video_provider
 from .providers.tts import ScriptClip, TTSProvider, synth_script
 from .providers.video import PollResult, VideoSubmissionRejected
 from .critic import critique_keyframes
 from .render import FPS, Segment, render
+from .subtitles import CAPTION_VERSION
+from ..framing import PORTRAIT, frame_size
 
 log = logging.getLogger("shopfilm.worker")
 MAX_POLL_ERRORS = 10
@@ -229,6 +231,7 @@ class Worker:
             ctx = {
                 "palette": style.get("palette"), "shot_type": shot.shot_type, "index": shot.order_index,
                 "title": shot.title, "description": shot.visual_description_zh,
+                "aspect_ratio": (t.params or {}).get("ratio", PORTRAIT),
             }
             prompt = t.prompt_used
             t.status, t.started_at, t.provider, t.model_name = "running", t.started_at or now(), provider.name, provider.model
@@ -240,10 +243,32 @@ class Worker:
             shot_snapshot = Shot(title=shot.title, recipe=shot.recipe, visual_description_zh=shot.visual_description_zh)
             proj = db.get(Project, t.project_id)
             anchors = (proj.brief.visual_features or "") if proj and proj.brief else ""
+            template_id = (t.params or {}).get("template_id", proj.template_id)
+            pack = shot_recipes.pack_for(proj.brief)
         # A recovered task can reuse fully written candidates from before the restart.
         pending = [(k, o) for k, o in enumerate(outs) if not frame_qa.readable_keyframe(o)]
+        generation_refs = refs
+        if refs and pending:
+            prepared, studio = await product_photo.prepare(
+                provider, refs[0], ratio=ctx["aspect_ratio"], template_id=template_id, pack=pack,
+                lighting=style.get("lighting", ""), anchors=anchors,
+            )
+            with session_scope() as db:
+                t = db.get(GenerationTask, task_id)
+                asset = db.scalar(select(MediaAsset).where(
+                    MediaAsset.project_id == t.project_id, MediaAsset.local_path == rel(prepared),
+                ).limit(1))
+                if asset is None:
+                    asset = register_asset(db, t.project_id, "styled_product_image", prepared, provider.name if studio else "local_grade")
+                    journal.log(db, t.project_id, 3, "product_photo",
+                                "已按模板风格布光并美化商品，后续商品镜头沿用这张参考图。" if studio else
+                                "已调整商品照片的明暗与清晰度，后续商品镜头沿用这张参考图。",
+                                f"/media/{asset.local_path}")
+                t.params = {**(t.params or {}), "styled_product_asset_id": asset.id}
+            generation_refs = [prepared, *refs]
+            prompt += "\n参考图顺序：图1是用于本镜的美化商品图，图2是商家实拍原图，两张是同一商品。沿用图1的光感与质感；杯型、颜色、层次、包装或装饰若有出入，以图2为准。"
         results = await asyncio.gather(
-            *[provider.generate(prompt, refs, o, {**ctx, "variant": k}) for k, o in pending],
+            *[provider.generate(prompt, generation_refs, o, {**ctx, "variant": k}) for k, o in pending],
             return_exceptions=True,
         )
         errors = {o: r for (_, o), r in zip(pending, results) if isinstance(r, Exception)}
@@ -282,7 +307,7 @@ class Worker:
                         "主体、商品外观、动作瞬间和留白需求。\n" + prompt
                     )
                     try:
-                        await provider.generate(alternate, refs, retry_path, {**ctx, "variant": n})
+                        await provider.generate(alternate, generation_refs, retry_path, {**ctx, "variant": n})
                     except Exception:
                         log.warning("keyframe angle retry failed for task %s", task_id)
                 if retry_angle and frame_qa.readable_keyframe(retry_path):
@@ -482,18 +507,25 @@ class Worker:
                     segments = build_segments(db, project, job.kind)
                     saved = job.config_snapshot or {}
                     kind, bgm = job.kind, saved.get("bgm_id", project.bgm_id)
+                    ratio = saved.get("aspect_ratio", project.aspect_ratio)
                     any_mock = any(s.is_mock for s in segments)
                     shop_card = saved.get("shop_card")
+                    caption_version = None if project.sound_only else CAPTION_VERSION
+                    caption_photo = None
+                    if not project.sound_only and shot_recipes.pack_for(project.brief) == "drink":
+                        caption_photo = _caption_reference(db, [db.get(Shot, sid) for sid in shot_ids])
                     stamp = time.strftime("%Y%m%d_%H%M%S")
                     if kind == "preview":
-                        out = STORAGE_DIR / "previews" / f"{project.id}_{job.signature or stamp}.mp4"
+                        caption_suffix = f"_c{caption_version}" if caption_version else ""
+                        out = STORAGE_DIR / "previews" / f"{project.id}_{job.signature or stamp}{caption_suffix}.mp4"
                     else:
                         out = STORAGE_DIR / "exports" / f"ShopFilm_{project.id[:6]}_{stamp}{'_MOCK' if any_mock else ''}.mp4"
                 if shop_card:
-                    card = await asyncio.to_thread(shop.draw_card, shop_card, any_mock)
+                    card = await asyncio.to_thread(shop.draw_card, shop_card, any_mock, aspect_ratio=ratio)
                     segments.append(Segment("shop-card", shop.CARD_SECONDS, card, card.stem, True,
                                             overlay=None, tts=None, is_mock=any_mock, transition="none", fixed_still=True))
-                result = await asyncio.to_thread(render, segments, bgm, kind, out, saved.get("subtitle_style") or "classic")
+                result = await asyncio.to_thread(render, segments, bgm, kind, out, saved.get("subtitle_style") or "classic",
+                                                 aspect_ratio=ratio, caption_photo=caption_photo)
                 if kind == "export":
                     archive_media(
                         "exports",
@@ -502,6 +534,7 @@ class Worker:
                             "project_id": job.project_id,
                             "export_job_id": job_id,
                             "duration_sec": result.duration,
+                            "aspect_ratio": ratio,
                             "warnings": result.warnings,
                             "is_mock": result.is_mock,
                         },
@@ -509,6 +542,7 @@ class Worker:
                     )
                 with session_scope() as db:
                     job = db.get(ExportJob, job_id)
+                    job.config_snapshot = {**(job.config_snapshot or {}), "caption_version": caption_version}
                     asset = register_asset(db, job.project_id, f"{kind}_mp4" if kind == "preview" else "export_mp4",
                                            result.path, "ffmpeg", result.is_mock, result.duration)
                     job.status, job.output_asset_id, job.duration_sec = "succeeded", asset.id, result.duration
@@ -516,8 +550,9 @@ class Worker:
                     if kind == "export":
                         project = db.get(Project, job.project_id)
                         audio_note = "卖点贴片、音效和背景音乐" if project.sound_only else "动态字幕和配音，背景音乐自动让位"
+                        w, h = frame_size(ratio)
                         journal.log(db, job.project_id, 5, "export",
-                                    f"导出 {result.duration:.1f} 秒 1080×1920 成片，包含{audio_note}，目标响度 -14 LUFS。")
+                                    f"导出 {result.duration:.1f} 秒 {w}×{h} 成片，包含{audio_note}，目标响度 -14 LUFS。")
                         project.stage = "exported"
         except Exception as e:  # noqa: BLE001
             log.exception("job %s failed", job_id)
@@ -555,7 +590,20 @@ def shot_keywords(shot: Shot, brief) -> list[str]:
         kws += [f"¥{num}", f"{num}元", f"{num}块", f"{num} 元"]
     if brief and brief.promo_text:
         kws.append(brief.promo_text)
+    if brief and shot_recipes.pack_for(brief) == "drink":
+        kws.extend(word for word in (brief.ingredients or [])[:3] if isinstance(word, str) and 2 <= len(word) <= 6)
     return [k for k in dict.fromkeys(kws) if k]
+
+
+def _caption_reference(db, shots: list[Shot | None]) -> Path | None:
+    for shot in sorted(filter(None, shots), key=lambda item: item.shot_type != "hero"):
+        task = db.get(GenerationTask, shot.active_video_task_id) if shot.active_video_task_id else None
+        frame_id = (task.input_keyframe_asset_id if task else None) or shot.keyframe_asset_id
+        if frame_id:
+            path = abs_path(db.get(MediaAsset, frame_id))
+            if path and path.is_file():
+                return path
+    return None
 
 
 def build_segments(db, project: Project, kind: str) -> list[Segment]:
@@ -593,7 +641,7 @@ def build_segments(db, project: Project, kind: str) -> list[Segment]:
             source=abs_path(src_asset),
             source_key=src_asset.id if src_asset else f"blank-{s.id}",
             is_still=video is None,
-            overlay=ensure_overlay(s, brief, is_last, with_subtitle=False, badge=badge) if has_overlay else None,
+            overlay=ensure_overlay(s, brief, is_last, with_subtitle=False, badge=badge, aspect_ratio=project.aspect_ratio) if has_overlay else None,
             tts=abs_path(tts),
             tts_duration=(tts.duration_sec or 0.0) if tts else 0.0,
             is_mock=bool(src_asset.is_mock or (tts and tts.is_mock)) if src_asset else True,

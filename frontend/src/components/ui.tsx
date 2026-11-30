@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Loader2 } from "lucide-react";
+import { Loader2, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 type Variant = "primary" | "ai" | "outline" | "ghost" | "danger";
@@ -29,7 +29,7 @@ export function Button({
         size === "sm" && "h-8 px-3 text-[13px]",
         size === "md" && "h-10 px-4 text-sm",
         size === "lg" && "h-12 px-6 text-[15px]",
-        (variant === "primary" || variant === "ai") && "bg-coffee text-on-coffee hover:bg-coffee-hover shadow-sm",
+        (variant === "primary" || variant === "ai") && "studio-button-primary text-on-coffee",
         variant === "outline" && "border border-border-warm bg-surface text-coffee hover:border-strong hover:bg-canvas",
         variant === "ghost" && "text-secondary hover:bg-subtle/60",
         variant === "danger" && "text-danger hover:bg-red-50",
@@ -43,7 +43,29 @@ export function Button({
 }
 
 export function Card({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={clsx("rounded-lg border border-border-warm bg-surface shadow-card", className)}>{children}</div>;
+  return <div className={clsx("studio-card border", className)}>{children}</div>;
+}
+
+export function PageHeading({ title, icon: Icon, detail, status, actions }: {
+  title: string;
+  icon: LucideIcon;
+  detail?: string;
+  status?: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <header className="studio-page-heading">
+      <div className="studio-page-heading-main">
+        <div className="studio-page-heading-line">
+          <Icon aria-hidden="true" />
+          <h1>{title}</h1>
+          {status}
+        </div>
+        {detail && <p>{detail}</p>}
+      </div>
+      {actions && <div className="studio-page-actions">{actions}</div>}
+    </header>
+  );
 }
 
 export function Badge({
@@ -84,7 +106,7 @@ export function Label({ children, hint }: { children: ReactNode; hint?: ReactNod
 }
 
 export const inputCls =
-  "w-full rounded-xl border border-border-warm bg-surface px-3 py-2 text-sm text-ink outline-none transition placeholder:text-muted/70 focus:border-coffee focus:ring-2 focus:ring-coffee/15";
+  "studio-input w-full rounded-xl border border-border-warm bg-surface px-3 py-2 text-sm text-ink transition placeholder:text-muted/70 focus:border-coffee focus:ring-2 focus:ring-coffee/15";
 
 export function Counter({ value, limit }: { value: string; limit: number }) {
   const n = [...(value || "")].length;
@@ -109,9 +131,9 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/30 p-4 backdrop-blur-[2px]" onClick={onClose}>
-      <div className="max-h-[85vh] w-full max-w-2xl overflow-auto rounded-2xl bg-surface p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div className="studio-modal max-h-[85dvh] w-full max-w-2xl overflow-auto rounded-2xl p-4 shadow-2xl sm:p-6" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-lg font-semibold text-coffee">{title}</h3>
+          <h3 className="studio-panel-title text-xl font-bold text-coffee">{title}</h3>
           <button className="rounded-lg px-2 py-1 text-muted hover:bg-subtle" onClick={onClose}>
             关闭
           </button>

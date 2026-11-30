@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, Clapperboard, Clock, Film, ImagePlus, Layers, ListChecks, MicOff, Play, Zap } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { AspectRatioControl } from "../components/AspectRatioControl";
 import { DemoReplay } from "../components/DemoReplay";
 import { FactEditor, HomePhotos, type ProductFact, type ProductFacts } from "../components/HomeProductFields";
 import { ModelSettingsModal } from "../components/ModelSettingsModal";
@@ -9,10 +10,10 @@ import { ShotCountMenu, useVideoChoices, VideoMenu, VoiceMenu, type VideoChoice 
 import { missingQuickFields, normalizePriceNumber, promoFromText, QuickFormComposer } from "../components/QuickFormComposer";
 import { EXAMPLE_FACTS, EXAMPLE_PROMPT, SentenceComposer, useSentenceAnalysis } from "../components/SentenceComposer";
 import { TemplatePreviewDialog } from "../components/TemplatePreview";
-import { Button, Spinner, errMsg, toast } from "../components/ui";
+import { Button, PageHeading, Spinner, errMsg, toast } from "../components/ui";
 import { api } from "../lib/api";
-import { timeRange } from "../lib/production";
-import type { FilmTemplate } from "../lib/types";
+import { DEFAULT_ASPECT_RATIO, templateCover, timeRange } from "../lib/production";
+import type { AspectRatio, FilmTemplate } from "../lib/types";
 import "./Create.css";
 
 const MODES = [["sentence", "一句话出片", Zap], ["quick", "快速出片", ListChecks], ["director", "导演模式", Clapperboard]] as const;
@@ -33,6 +34,7 @@ function CreateWorkspace({ reuseId }: { reuseId: string | null }) {
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const templateId = params.get("template");
+  const requestedRatio = params.get("ratio");
   const requestedMode = params.get("mode");
   const mode: CreateMode = requestedMode === "quick" || requestedMode === "director" ? requestedMode : "sentence";
   function setMode(next: CreateMode) {
@@ -76,6 +78,8 @@ function CreateWorkspace({ reuseId }: { reuseId: string | null }) {
   const registry = useQuery({ queryKey: ["models"], queryFn: api.models });
   const modelChoices = useVideoChoices();
   const inherit = reuse.data?.project;
+  const ratio = requestedRatio === "16:9" || requestedRatio === "9:16"
+    ? requestedRatio : inherit?.aspect_ratio ?? DEFAULT_ASPECT_RATIO;
   const inheritedImages = photos.length ? undefined : reuse.data?.images;
   const trimmedPrompt = prompt.trim();
   const { hasPhoto, analyzing, finished, suggestions } = useSentenceAnalysis(!quickForm, photos, inheritedImages, trimmedPrompt);
@@ -137,6 +141,7 @@ function CreateWorkspace({ reuseId }: { reuseId: string | null }) {
         quickForm ? extraPrompt.trim() : extraPrompt.trim() && `补充需求：${extraPrompt.trim()}`,
       ].filter(Boolean).join("，");
       const settings = {
+        aspect_ratio: ratio,
         campaign_goal: goalValue,
         target_shot_count: countValue,
         template_id: template?.id ?? null,
@@ -262,11 +267,12 @@ function CreateWorkspace({ reuseId }: { reuseId: string | null }) {
     start.mutate();
   }
 
-  function applyTemplate(next?: FilmTemplate) {
+  function applyTemplate(next?: FilmTemplate, nextRatio?: AspectRatio) {
     const search = new URLSearchParams(params);
     if (next) search.set("template", next.id);
     else if (inherit?.template_id) search.set("template", "");
     else search.delete("template");
+    if (nextRatio) search.set("ratio", nextRatio);
     if (next?.id !== template?.id) {
       setGoal(null);
       setCount(null);
@@ -294,11 +300,8 @@ function CreateWorkspace({ reuseId }: { reuseId: string | null }) {
   }} picker={photoPicker} />;
 
   return (
-    <main className="app-width create-page">
-      <header className="page-head">
-        <h1>创建视频</h1>
-        <p>添加商品照片，选择一种出片方式。</p>
-      </header>
+    <main className="app-width studio-page create-page">
+      <PageHeading title="创建视频" icon={Clapperboard} detail="添加商品照片，选择一种出片方式。" />
       {activeTemplateId && <div className="create-active-template">
         <Layers className="size-4" aria-hidden="true" />
         <span>{template?.title ?? (templates.isPending ? "正在加载模板…" : "模板无法加载或已不存在")}</span>
@@ -320,6 +323,13 @@ function CreateWorkspace({ reuseId }: { reuseId: string | null }) {
               goal={goalValue} setGoal={setGoal} points={sellingPoints} setPoints={setSellingPointsInput} note={extraPrompt} setNote={setExtraPrompt} />}
           <section className="home-output" aria-labelledby="home-output-title">
             <h2 id="home-output-title">出片设置</h2>
+            <AspectRatioControl value={ratio} disabled={start.isPending || waitForReuse} onChange={(value) =>
+              setParams((previous) => {
+                const search = new URLSearchParams(previous);
+                search.set("ratio", value);
+                return search;
+              }, { replace: true })
+            } />
             <div className="home-settings" role="group" aria-label="出片设置">
               <VideoMenu current={videoValue} choose={setVideo} openSettings={() => setModelsOpen(true)} />
               {soundOnlyValue ? <>
@@ -363,11 +373,12 @@ function CreateWorkspace({ reuseId }: { reuseId: string | null }) {
           {templates.isError && <div className="studio-message"><p>模板加载失败</p><Button size="sm" variant="outline" onClick={() => void templates.refetch()}>重试</Button></div>}
           {templates.data?.length ? <div className="home-template-wall">
             {templates.data.map((item) => {
+              const cover = templateCover(item, ratio);
               const [name, ...style] = item.title.split(" · ");
               const description = item.mine ? "我的模板" : [style.join(" · "), item.category].filter(Boolean).join(" · ");
               return <button key={item.id} type="button" className="home-template" onClick={() => setOpenTemplate(item)}>
                 <span className="home-template-cover">
-                  {item.cover_url ? <img src={item.cover_url} alt="" loading="lazy" /> : <Film className="size-7 text-muted" />}
+                  {cover ? <img src={cover} alt="" loading="lazy" /> : <Film className="size-7 text-muted" />}
                   {item.id === activeTemplateId && <span className="home-template-current">当前模板</span>}
                 </span>
                 <span className="home-template-copy"><span><strong>{name}</strong><small>{description}</small></span><ArrowUpRight /></span>
@@ -379,7 +390,7 @@ function CreateWorkspace({ reuseId }: { reuseId: string | null }) {
 
       <DemoReplay open={replay} onClose={() => setReplay(false)} />
       <ModelSettingsModal open={modelsOpen} onClose={() => setModelsOpen(false)} />
-      {openTemplate && <TemplatePreviewDialog template={openTemplate} onDismiss={() => setOpenTemplate(null)} onUse={applyTemplate} />}
+      {openTemplate && <TemplatePreviewDialog template={openTemplate} initialRatio={ratio} onDismiss={() => setOpenTemplate(null)} onUse={applyTemplate} />}
       {editing && <FactEditor key={editing} field={editing} initialValue={facts[editing]} close={() => setEditing(undefined)} save={(value) => {
         updateFact(editing, value);
         if (editing === "promo") {

@@ -5,10 +5,11 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { FilmDownload, useFilmChecklist } from "../components/FilmDownload";
 import { FilmPlayer, type FilmShot } from "../components/FilmPlayer";
-import { Badge, Button, Card, errMsg, Spinner, toast } from "../components/ui";
+import { PublishCovers } from "../components/PublishCovers";
+import { Badge, Button, Card, PageHeading, errMsg, Spinner, toast } from "../components/ui";
 import { api } from "../lib/api";
 import { useFinishedPreview, useProject, useProjectAction } from "../lib/hooks";
-import { filmDuration, timeRange } from "../lib/production";
+import { aspectCss, aspectLabel, filmDuration, timeRange } from "../lib/production";
 import type { FinishedPreview, Job, ProjectState } from "../lib/types";
 
 const PIPELINE = ["看懂照片", "构思方案", "写口播、试配与首帧", "按配音拍视频", "合成成片"];
@@ -23,10 +24,9 @@ function Shooting({ data }: { data: ProjectState }) {
   const videos = shots.filter((shot) => shot.active_video_task_id && !shot.video_too_short).length;
   return (
     <>
-      <div className="page-head flex flex-wrap items-center gap-3">
-        <h1>{project.title}</h1><Badge tone={error ? "bad" : "warn"}>{error ? "需要处理" : "拍摄中"}</Badge>
-        <p className="w-full !mt-0">{import.meta.env.DEV || !data.providers.video.is_mock ? model : "视频拍摄"}</p>
-      </div>
+      <PageHeading title={project.title} icon={Clapperboard}
+        status={<Badge tone={error ? "bad" : "warn"}>{error ? "需要处理" : "拍摄中"}</Badge>}
+        detail={`${import.meta.env.DEV || !data.providers.video.is_mock ? model : "视频拍摄"} · ${aspectLabel(project.aspect_ratio)}`} />
       {error && <Card className="mb-4 p-4"><p className="text-danger">{error}</p><div className="mt-2 flex flex-wrap gap-2">
         <Button size="sm" loading={restart.isPending} onClick={() => restart.mutate(undefined)}>重试一键出片</Button>
         <Link className="ml-2 self-center text-sm underline" to={`/p/${project.id}?step=${step}`}>打开导演模式</Link>
@@ -44,7 +44,7 @@ function Shooting({ data }: { data: ProjectState }) {
             const recording = shot && (shot.keyframe_task?.status === "running" || shot.video_versions.some((version) => version.status === "running"));
             return (
               <div key={shot?.id ?? i} className="overflow-hidden rounded-xl border border-border-warm">
-                <div className="relative grid aspect-[9/14] place-items-center overflow-hidden bg-subtle">
+                <div className="relative grid place-items-center overflow-hidden bg-subtle" style={{ aspectRatio: aspectCss(project.aspect_ratio) }}>
                   {shot?.keyframe_url && <img className={`size-full object-cover ${recording ? "blur-sm" : ""}`} src={shot.keyframe_url} alt="" />}
                   {!shot?.keyframe_url && <Clapperboard className="size-6 text-muted" />}
                   {recording && <span className="absolute inset-0 grid place-items-center bg-ink/20 text-on-coffee"><Spinner className="size-6" /></span>}
@@ -67,7 +67,7 @@ function Shooting({ data }: { data: ProjectState }) {
         </div>
       </Card>
       <Card className="mt-5 p-4 sm:p-6">
-        <h2 className="mb-3 flex items-center gap-2 text-xl font-extrabold"><BookOpenText className="size-5" />导演手记</h2>
+        <h2 className="studio-panel-title mb-3 flex items-center gap-2 text-xl font-extrabold"><BookOpenText className="size-5 text-coffee" />导演手记</h2>
         {project.journal.length ? <ol className="space-y-3">{project.journal.map((entry, i) => <li key={i} className="border-l-2 border-strong pl-3">
           <p className="text-xs text-muted">{entry.t && new Date(entry.t).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} · {PIPELINE[entry.step - 1]}</p>
           <p>{entry.text}</p>
@@ -135,17 +135,22 @@ function PublishAssistant({ data }: { data: ProjectState }) {
   const title = pack?.titles[titleIndex] ?? pack?.titles[0] ?? "";
   const tags = pack?.hashtags.map((tag) => "#" + tag).join(" ") ?? "";
   const fullCopy = [title, pack?.body, tags].filter(Boolean).join("\n\n");
-  const ratio = platform === "douyin" ? "9:16" : "3:4";
   const blocking = checklist.data?.items.filter((item) => item.blocking && !item.ok) ?? [];
   return (
     <Card className="self-start p-4 sm:p-6">
       <h2 id="publish-heading" tabIndex={-1} className="section-title mb-3">发布助手</h2>
-      <div className="mb-4 flex gap-5 border-b border-border-warm" aria-label="发布平台">
-        {(["douyin", "xiaohongshu"] as const).map((key) => <button key={key} aria-pressed={key === platform} className={`border-b-[3px] px-2 pb-2 font-semibold ${key === platform ? "border-coffee text-ink" : "border-transparent text-muted"}`} onClick={() => { setPlatform(key); setTitleIndex(0); }}>{key === "douyin" ? "抖音" : "小红书"}</button>)}
+      <div className="studio-filters mb-4" role="group" aria-label="发布平台">
+        {(["douyin", "xiaohongshu"] as const).map((key) => <button key={key} aria-pressed={key === platform} onClick={() => { setPlatform(key); setTitleIndex(0); }}>{key === "douyin" ? "抖音" : "小红书"}</button>)}
       </div>
       {pack ? (
         <>
           {project.publish_stale && <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl bg-accent-soft p-3 text-sm"><span>作品已修改，请更新发布文案。</span><Button size="sm" loading={generate.isPending} onClick={() => generate.mutate(undefined)}>更新文案</Button></div>}
+          {!project.publish_stale && project.publish_cover_outdated && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+            {dual?.cover_art_fallback && <p className="text-muted">当前使用成片首帧作为封面底图。</p>}
+            <Button size="sm" variant="outline" loading={generate.isPending} onClick={() => generate.mutate(undefined)}>
+              {dual?.cover_art_fallback ? "重试生成封面" : "更新封面"}
+            </Button>
+          </div>}
           <section>
             <h3 className="mb-1 text-sm font-semibold">标题</h3>
             <div className="flex min-w-0 items-center gap-2 rounded-xl border border-border-warm bg-canvas p-2.5">
@@ -161,10 +166,7 @@ function PublishAssistant({ data }: { data: ProjectState }) {
             <div className="rounded-xl border border-border-warm bg-canvas p-3"><p className="whitespace-pre-wrap break-words">{pack.body}</p><p className="mt-2 break-words text-sm text-secondary">{tags}</p></div>
           </section>
           <div className="my-4 grid gap-3 lg:grid-cols-2">
-            <div className="flex items-center gap-3 rounded-xl border border-border-warm p-3">
-              {pack.cover_url && <img className="w-13 shrink-0 rounded-md object-cover" style={{ aspectRatio: ratio.replace(":", "/") }} src={pack.cover_url} alt={`${ratio} 封面`} />}
-              <div><b className="text-sm">{platform === "douyin" ? "抖音" : "小红书"}封面 · {ratio}</b>{pack.cover_url && <a href={pack.cover_url} download className="mt-1 block text-sm underline">下载封面</a>}</div>
-            </div>
+            {(pack.cover_url || pack.landscape_cover_url) && <div className="rounded-xl border border-border-warm p-3"><PublishCovers pack={pack} platform={platform} /></div>}
             <PhoneShare data={data} hasPack />
           </div>
         </>
@@ -185,6 +187,7 @@ function PublishAssistant({ data }: { data: ProjectState }) {
 }
 
 function FinishedFilm({ data, preview, saved }: { data: ProjectState; preview: Job; saved?: FinishedPreview }) {
+  const ratio = preview.aspect_ratio ?? data.project.aspect_ratio;
   const { project, shots } = data;
   const navigate = useNavigate();
   const client = useQueryClient();
@@ -193,7 +196,8 @@ function FinishedFilm({ data, preview, saved }: { data: ProjectState; preview: J
   const refresh = useProjectAction(project.id, () => api.preview(project.id));
   const updating = refresh.isPending || data.preview?.status === "pending" || data.preview?.status === "rendering";
   const failed = data.preview?.status === "failed";
-  const cover = project.publish_pack && "douyin" in project.publish_pack && !project.publish_stale ? project.publish_pack.douyin.cover_url : null;
+  const pack = project.publish_pack && "douyin" in project.publish_pack && !project.publish_stale ? project.publish_pack.douyin : null;
+  const cover = ratio === "16:9" ? pack?.landscape_cover_url : pack?.cover_url;
   const shotMap = new Map(shots.map((shot) => [shot.id, shot]));
   const timeline = saved?.shots.length ? saved.shots : shots.map((shot) => ({
     id: shot.id, duration: shot.duration_sec, video_task: shot.active_video_task_id,
@@ -214,16 +218,12 @@ function FinishedFilm({ data, preview, saved }: { data: ProjectState; preview: J
   const includesEndCard = saved?.includes_end_card ?? (data.preview_stale || data.preview?.id !== preview.id ? null : data.end_card_seconds > 0);
   return (
     <>
-      <div className="page-head flex flex-wrap items-center gap-2">
-        <h1>{project.title}</h1><Badge tone="ok">成片已就绪</Badge>
-        <div className="flex w-full flex-wrap items-center gap-3">
-          <span className="text-secondary">{filmDuration(preview.duration_sec ?? start + (includesEndCard ? data.end_card_seconds : 0), includesEndCard)}</span>
-          <button className="studio-text-action sm:ml-auto" onClick={() => document.getElementById("publish-heading")?.focus()}>前往发布助手 <ArrowRight className="size-4" /></button>
-        </div>
-      </div>
+      <PageHeading title={project.title} icon={Clapperboard} status={<Badge tone="ok">成片已就绪</Badge>}
+        detail={filmDuration(preview.duration_sec ?? start + (includesEndCard ? data.end_card_seconds : 0), includesEndCard, ratio)}
+        actions={<Button variant="outline" onClick={() => document.getElementById("publish-heading")?.focus()}>前往发布助手 <ArrowRight className="size-4" /></Button>} />
       <div className="film-layout film-reveal">
         <div className="min-w-0">
-          <FilmPlayer preview={preview} poster={cover ?? filmShots.find((shot) => shot.image)?.image ?? data.images[0]?.url} shots={filmShots} updating={updating} />
+          <FilmPlayer preview={preview} ratio={ratio} poster={cover ?? filmShots.find((shot) => shot.image)?.image ?? data.images[0]?.url} shots={filmShots} updating={updating} />
           {(data.preview_stale || failed) && !updating && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-accent-soft p-3 text-sm">
             <span>{failed ? "预览更新失败，仍可查看上一版。" : "作品已修改，可以更新预览。"}</span>
             <Button size="sm" loading={refresh.isPending} onClick={() => refresh.mutate(undefined)}>{failed ? "重新合成" : "更新预览"}</Button>
@@ -244,14 +244,15 @@ export default function Production() {
   const { id = "" } = useParams();
   const { data, isPending, error, refetch } = useProject(id);
   const { preview, saved, isPending: checkingFinished } = useFinishedPreview(data);
-  if (!data) return <main className="app-width py-8">{isPending ? <p className="studio-message" role="status"><Spinner /> 正在加载作品…</p> : <div className="studio-message"><p>加载失败 · {errMsg(error)}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>重试</Button></div>}</main>;
+  if (!data) return <main className="app-width studio-page py-8">{isPending ? <p className="studio-message" role="status"><Spinner /> 正在加载作品…</p> : <div className="studio-message"><p>加载失败 · {errMsg(error)}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>重试</Button></div>}</main>;
   const latest = data.preview;
   const lookingUp = !preview && !!latest && checkingFinished;
   const shooting = data.project.production.status === "running" || !!data.project.autopilot?.error || latest?.status === "failed" || latest?.status === "pending" || latest?.status === "rendering";
-  return <main className="app-width pb-18">
+  return <main className="app-width studio-page pb-18">
     {preview ? <FinishedFilm key={id} data={data} preview={preview} saved={saved} /> :
       lookingUp ? <p className="studio-message mt-6" role="status"><Spinner /> 正在查找成片…</p> :
       shooting ? <Shooting data={data} /> :
-      <div className="page-head"><h1>{data.project.title}</h1><Link className="mt-3 inline-flex items-center gap-2 text-secondary underline" to={`/p/${id}`}><WandSparkles className="size-4" />打开导演模式，继续这条短片</Link></div>}
+      <PageHeading title={data.project.title} icon={Clapperboard}
+        actions={<Link className="studio-primary-link" to={`/p/${id}`}><WandSparkles className="size-4" />打开导演模式，继续这条短片</Link>} />}
   </main>;
 }

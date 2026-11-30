@@ -1,7 +1,6 @@
 .create-page {
   --home-chip: #f7eadb;
   --home-photo: #f8ecdc;
-  --home-shadow: 0 10px 33px #67401917;
   padding-bottom: 40px;
   color: var(--studio-heading);
 }
@@ -11,8 +10,8 @@
   margin: 0;
   border: 1px solid var(--studio-border);
   border-radius: 20px;
-  background: var(--studio-paper);
-  box-shadow: var(--home-shadow);
+  background: var(--studio-panel);
+  box-shadow: var(--studio-raised);
 }
 .studio-tabs.home-modes {
   --home-mode-gap: 2px;
@@ -161,6 +160,7 @@
 .home-extra-note { grid-column: 1 / -1; }
 .home-output { grid-area: output; display: flex; flex-direction: column; min-width: 0; padding: 2px 0 2px 23px; border-left: 1px solid var(--studio-border); }
 .home-output h2 { margin-bottom: 7px; font-size: 13px; font-weight: 820; }
+.home-output .aspect-ratio-control { margin-bottom: 10px; }
 .home-settings { display: flex; flex-wrap: wrap; align-items: start; gap: 5px; }
 .home-settings .control-chip { min-height: 34px; gap: 5px; padding-inline: 8px; border-color: var(--studio-border); border-radius: 99px; background: var(--home-chip); font-size: 12px; font-weight: 700; }
 .home-settings .control-chip:hover { border-color: #a37456; }
