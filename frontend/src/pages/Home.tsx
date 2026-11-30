@@ -1,29 +1,25 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ArrowUpRight, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Film, ImagePlus, Info, MicOff, Play, SlidersHorizontal, Sparkles, Zap } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowRight, ArrowUpRight, ChevronRight, Clapperboard, Clock, Film, ImagePlus, Info, ListChecks, MicOff, Play, Zap } from "lucide-react";
+import { useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AboutDialog } from "../components/AboutDialog";
 import { DemoReplay } from "../components/DemoReplay";
-import { FactChips, FactEditor, HomePhotos, type ProductFact, type ProductFacts } from "../components/HomeProductFields";
+import { FactEditor, HomePhotos, type ProductFact, type ProductFacts } from "../components/HomeProductFields";
 import { HomeShowcase } from "../components/HomeShowcase";
 import { ModelSettingsModal } from "../components/ModelSettingsModal";
 import { ShotCountMenu, useVideoChoices, VideoMenu, VoiceMenu, type VideoChoice } from "../components/ProductionControls";
+import { missingQuickFields, normalizePriceNumber, promoFromText, QuickFormComposer } from "../components/QuickFormComposer";
+import { EXAMPLE_FACTS, EXAMPLE_PROMPT, SentenceComposer, useSentenceAnalysis } from "../components/SentenceComposer";
 import { TemplatePreviewDialog } from "../components/TemplatePreview";
 import { Button, Spinner, errMsg, toast } from "../components/ui";
 import { api } from "../lib/api";
-import { GOALS, projectUrl, timeRange } from "../lib/production";
-import type { FilmTemplate, ProjectState } from "../lib/types";
+import { projectUrl, timeRange } from "../lib/production";
+import type { FilmTemplate } from "../lib/types";
 import "./Home.css";
 
-const EXAMPLE = "刚上新黑糖珍珠鲜奶，18 元，第二杯半价。";
-const FILTERS = [["", "全部"], ["new_launch", "新品"], ["promotion", "促销"], ["seasonal", "节日"], ["visit", "探店"], ["opening", "开业"]];
-type Analysis = Awaited<ReturnType<typeof api.analyzeQuick>>;
-type AnalysisResult = {
-  files: File[];
-  inheritedImages?: ProjectState["images"];
-  prompt: string;
-  details: Analysis | null;
-};
+const FILTERS = [["", "全部"], ["new_launch", "新品"], ["promotion", "促销"], ["seasonal", "时令节日"], ["visit", "探店"], ["opening", "开业"]];
+const MODES = [["sentence", "一句话出片", Zap], ["quick", "快速出片", ListChecks], ["director", "导演模式", Clapperboard]] as const;
+type HomeMode = (typeof MODES)[number][0];
 
 function amount(priceText = "") {
   return priceText.match(/[0-9]+(?:\.[0-9]{1,2})?/)?.[0] ?? "";
@@ -40,11 +36,16 @@ function HomeWorkspace({ reuseId }: { reuseId: string | null }) {
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const templateId = params.get("template");
-  const [director, setDirector] = useState(false);
+  const [mode, setMode] = useState<HomeMode>("sentence");
+  const director = mode === "director";
+  const quickForm = mode === "quick";
   const [photos, setPhotos] = useState<File[]>([]);
+  const [examplePhoto, setExamplePhoto] = useState<File>();
   const [prompt, setPrompt] = useState("");
-  const [analysis, setAnalysis] = useState<AnalysisResult>();
   const [manualFacts, setManualFacts] = useState<Partial<ProductFacts>>({});
+  const [promoChoice, setPromoChoice] = useState<ReturnType<typeof promoFromText>>();
+  const [promoDraft, setPromoDraft] = useState("");
+  const [attempted, setAttempted] = useState(false);
   const [showManual, setShowManual] = useState(false);
   const [editing, setEditing] = useState<ProductFact>();
   const [sellingPointsInput, setSellingPointsInput] = useState<string>();
@@ -64,6 +65,7 @@ function HomeWorkspace({ reuseId }: { reuseId: string | null }) {
   const draftId = useRef<string | null>(reuseId);
   const photoPicker = useRef<HTMLButtonElement>(null);
   const promptInput = useRef<HTMLTextAreaElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
   const templates = useQuery({ queryKey: ["templates"], queryFn: api.templates });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.listProjects });
@@ -72,44 +74,22 @@ function HomeWorkspace({ reuseId }: { reuseId: string | null }) {
   const modelChoices = useVideoChoices();
   const inherit = reuse.data?.project;
   const inheritedImages = photos.length ? undefined : reuse.data?.images;
-  const hasPhoto = !!(photos.length || inheritedImages?.length);
   const trimmedPrompt = prompt.trim();
-  const canAnalyze = hasPhoto && !!trimmedPrompt;
-  const currentAnalysis = analysis?.files === photos && analysis.prompt === trimmedPrompt && analysis.inheritedImages === inheritedImages ? analysis : undefined;
-  const analyzing = canAnalyze && !currentAnalysis;
-  const suggestions = currentAnalysis?.details;
+  const { hasPhoto, analyzing, finished, suggestions } = useSentenceAnalysis(!quickForm, photos, inheritedImages, trimmedPrompt);
   const inheritedBrief = !photos.length ? reuse.data?.brief : undefined;
+  const exampleFacts = examplePhoto && photos.includes(examplePhoto) && trimmedPrompt === EXAMPLE_PROMPT ? EXAMPLE_FACTS : undefined;
+  const recognized = suggestions ?? inheritedBrief;
   const facts: ProductFacts = {
-    name: manualFacts.name ?? suggestions?.name ?? inheritedBrief?.name ?? "",
-    price: manualFacts.price ?? amount(suggestions?.price_text ?? inheritedBrief?.price_text),
-    promo: manualFacts.promo ?? suggestions?.promo_text ?? inheritedBrief?.promo_text ?? "",
-    category: manualFacts.category ?? (suggestions?.category || inheritedBrief?.category || "饮品"),
+    name: manualFacts.name ?? (recognized?.name || exampleFacts?.name || ""),
+    price: manualFacts.price ?? (amount(recognized?.price_text) || exampleFacts?.price || ""),
+    promo: manualFacts.promo ?? (recognized?.promo_text || exampleFacts?.promo || ""),
+    category: manualFacts.category ?? (recognized?.category || exampleFacts?.category || "饮品"),
   };
-  const sellingPoints = sellingPointsInput ?? (suggestions?.selling_points ?? inheritedBrief?.selling_points ?? []).slice(0, 3).join("、");
-
-  useEffect(() => {
-    if (!canAnalyze) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]);
-      try {
-        const files = photos.length ? photos : await Promise.all((inheritedImages ?? []).map(async (image) => {
-          const response = await fetch(image.url, { signal });
-          if (!response.ok) throw new Error("照片无法读取");
-          const blob = await response.blob();
-          return new File([blob], "product.jpg", { type: blob.type });
-        }));
-        const details = await api.analyzeQuick(files, trimmedPrompt, signal);
-        if (!controller.signal.aborted) setAnalysis({ files: photos, inheritedImages, prompt: trimmedPrompt, details });
-      } catch {
-        if (!controller.signal.aborted) setAnalysis({ files: photos, inheritedImages, prompt: trimmedPrompt, details: null });
-      }
-    }, 850);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [photos, inheritedImages, trimmedPrompt, canAnalyze]);
+  const sellingPoints = sellingPointsInput ?? (recognized?.selling_points ?? []).slice(0, 3).join("、");
+  const points = sellingPoints.split(/[、，,\n]/).map((point) => point.trim()).filter(Boolean).slice(0, 3);
+  const promo = promoChoice ?? promoFromText(facts.promo);
+  const missingFields = quickForm ? missingQuickFields(facts, hasPhoto, promo) : {};
+  const missingItems = Object.values(missingFields);
 
   const activeTemplateId = templateId ?? inherit?.template_id;
   const template = templates.data?.find((item) => item.id === activeTemplateId);
@@ -146,13 +126,12 @@ function HomeWorkspace({ reuseId }: { reuseId: string | null }) {
     mutationFn: async () => {
       setError("");
       setFailedProject(undefined);
-      const points = sellingPoints.split(/[、，,\n]/).map((point) => point.trim()).filter(Boolean).slice(0, 3);
-      const priceText = `${facts.price} 元`;
+      const priceText = `${quickForm ? normalizePriceNumber(facts.price) : facts.price} 元`;
       const rawPrompt = [
-        `${facts.name}（${facts.category}）`, priceText, facts.promo,
+        `${facts.name.trim()}（${facts.category.trim()}）`, priceText, facts.promo.trim(),
         points.length ? `核心卖点：${points.join("、")}` : "",
-        trimmedPrompt && `宣传需求：${trimmedPrompt}`,
-        extraPrompt.trim() && `补充需求：${extraPrompt.trim()}`,
+        !quickForm && trimmedPrompt && `宣传需求：${trimmedPrompt}`,
+        quickForm ? extraPrompt.trim() : extraPrompt.trim() && `补充需求：${extraPrompt.trim()}`,
       ].filter(Boolean).join("，");
       const settings = {
         campaign_goal: goalValue,
@@ -164,7 +143,6 @@ function HomeWorkspace({ reuseId }: { reuseId: string | null }) {
         video_profile_id: videoValue?.profileId ?? null,
         video_resolution: videoValue?.resolution ?? null,
       };
-      const recognized = suggestions ?? inheritedBrief;
       const brief = {
         name: facts.name.trim(),
         category: facts.category.trim(),
@@ -223,16 +201,50 @@ function HomeWorkspace({ reuseId }: { reuseId: string | null }) {
     },
     onSuccess: (file) => {
       setManualFacts({});
+      setPromoChoice(undefined);
+      setPromoDraft("");
+      setAttempted(false);
       setSellingPointsInput(undefined);
       setError("");
-      setPrompt(EXAMPLE);
+      setPrompt(EXAMPLE_PROMPT);
+      setExamplePhoto(file);
       setPhotos([file]);
     },
     onError: (cause) => toast(errMsg(cause)),
   });
 
+  function updateFact(field: ProductFact, value: string) {
+    setManualFacts((previous) => ({ ...previous, [field]: value }));
+    if (field === "promo" && "placeholder" in promo) setPromoDraft(value);
+  }
+
+  function choosePromo(option: typeof promo) {
+    const customText = "placeholder" in promo ? facts.promo : promoDraft;
+    setPromoDraft(customText);
+    setPromoChoice(option);
+    setManualFacts((previous) => ({ ...previous, promo: "value" in option ? option.value : customText }));
+    if (option.key !== "none" && goal === null) setGoal("promotion");
+  }
+
+  function focusQuickField(field: string) {
+    const input = formRef.current?.elements.namedItem(field);
+    if (input instanceof HTMLInputElement) input.focus();
+  }
+
   function submit() {
-    if (hardDisabled || start.isPending) return;
+    if (hardDisabled || start.isPending || example.isPending) return;
+    if (quickForm) {
+      if (missingItems.length) {
+        const [first] = Object.keys(missingFields);
+        setAttempted(true);
+        toast(`请先完成必填项：${missingItems.join("、")}`);
+        if (first === "photo") photoPicker.current?.focus();
+        else focusQuickField(first);
+        return;
+      }
+      start.mutate();
+      return;
+    }
     if (!hasPhoto) {
       setError("请先添加商品照片。");
       photoPicker.current?.focus();
@@ -259,18 +271,15 @@ function HomeWorkspace({ reuseId }: { reuseId: string | null }) {
     }
     setOpenTemplate(null);
     setParams(search, { replace: true });
-    if (next) requestAnimationFrame(() => promptInput.current?.focus());
+    if (next) requestAnimationFrame(() => quickForm ? focusQuickField("name") : promptInput.current?.focus());
   }
 
-  const readyHint = suggestions ? "识别建议 · 点击可改"
-    : canAnalyze && currentAnalysis ? "暂时没能识别，请点击胶囊填写"
-    : analyzing ? "正在整理商品信息…"
-    : hasPhoto ? "写一句宣传需求，或手动填写商品信息"
-    : "照片和一句话填好后，AI 会整理商品信息";
+  const showMissing = attempted && missingItems.length > 0;
   const startHint = start.isPending ? "正在保存商品信息与照片…"
     : waitForReuse || (preparingTemplate && templates.isPending) ? "正在载入创作设置…"
     : reuseId && reuse.isError ? "无法载入这份草稿"
     : preparingTemplate ? "请重新选择模板"
+    : showMissing ? `还需：${missingItems.join(" · ")}`
     : director ? "逐步确认与精修"
     : needsVideoModel ? "请先选择视频模型"
     : currentEstimate ? `预计 ${timeRange(currentEstimate.min_seconds, currentEstimate.max_seconds)}`
@@ -278,45 +287,29 @@ function HomeWorkspace({ reuseId }: { reuseId: string | null }) {
     : "正在估算出片时间…";
   const visibleTemplates = templates.data?.filter((item) => !filter || item.goal === filter);
   const recent = projects.data?.slice(0, 3);
+  const photoField = <HomePhotos files={photos} inheritedUrls={inheritedImages?.map((image) => image.url) ?? []} detailed={quickForm} change={(files) => {
+    setPhotos(files);
+    setError("");
+  }} picker={photoPicker} />;
 
   return (
-    <main className="home-page">
-      <div className="home-topline">创作台</div>
+    <main className="app-width home-page">
+      <div className="studio-page-title home-topline">创作台</div>
       <HomeShowcase />
       <section className="home-composer" aria-label="新建短片">
-        <div className="home-modes" role="group" aria-label="出片方式">
-          <button type="button" aria-pressed={!director} onClick={() => setDirector(false)}><Zap />快速出片</button>
-          <button type="button" aria-pressed={director} onClick={() => setDirector(true)}><Clapperboard />导演模式</button>
+        <div className="studio-tabs home-modes" role="group" aria-label="出片方式" data-mode={mode}>
+          <span className="studio-tab-highlight" aria-hidden="true" />
+          {MODES.map(([key, label, Icon]) => <button key={key} type="button" aria-pressed={mode === key} disabled={start.isPending} onClick={() => setMode(key)}><Icon aria-hidden="true" />{label}</button>)}
         </div>
-        <div className="home-compose-body">
-          <div className="home-entry">
-            <HomePhotos files={photos} inheritedUrls={inheritedImages?.map((image) => image.url) ?? []} change={(files) => {
-              setPhotos(files);
-              setError("");
-            }} picker={photoPicker} />
-            <div className="home-brief">
-              <label htmlFor="home-prompt">你想怎么宣传？</label>
-              <textarea ref={promptInput} id="home-prompt" rows={2} maxLength={240} value={prompt} placeholder={`例：${EXAMPLE}`} onChange={(event) => setPrompt(event.target.value)} />
-            </div>
-          </div>
-          <div className="home-facts">
-            <div className="home-fact-status" data-ready={!!suggestions}>
-              <span role="status">
-                {analyzing ? <Spinner /> : suggestions ? <Check /> : <Sparkles />}
-                {readyHint}
-              </span>
-              {!showManual && !currentAnalysis && !inheritedBrief?.name && <button type="button" className="home-inline-action" onClick={() => setShowManual(true)}>手动填写</button>}
-            </div>
-            {(showManual || !!currentAnalysis || !!inheritedBrief?.name) && <FactChips facts={facts} edit={setEditing} />}
-          </div>
-          <details className="home-more">
-            <summary><SlidersHorizontal />更多设置<ChevronDown /></summary>
-            <div className="home-extra">
-              <label>宣传目标<select value={goalValue} onChange={(event) => setGoal(event.target.value)}>{GOALS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-              <label>卖点 <small>选填</small><input maxLength={80} value={sellingPoints} onChange={(event) => setSellingPointsInput(event.target.value)} placeholder="例：鲜奶打底、现煮珍珠" /></label>
-              <label className="home-extra-note">补充需求 <small>选填</small><textarea rows={2} maxLength={180} value={extraPrompt} onChange={(event) => setExtraPrompt(event.target.value)} placeholder="例：画面用午后阳光的感觉" /></label>
-            </div>
-          </details>
+        <div className={`home-compose-body${quickForm ? " home-compose-quick" : ""}`}>
+          {quickForm ? <QuickFormComposer formRef={formRef} photos={photoField} photoCount={photos.length || inheritedImages?.length || 0}
+            facts={facts} updateFact={updateFact} promo={promo} choosePromo={choosePromo} goal={goalValue} setGoal={setGoal}
+            points={points} setPoints={(selected) => setSellingPointsInput(selected.join("、"))}
+            note={extraPrompt} setNote={setExtraPrompt} invalid={showMissing ? missingFields : {}} submit={submit} />
+            : <SentenceComposer photos={photoField} prompt={prompt} setPrompt={setPrompt} promptRef={promptInput}
+              facts={facts} showFacts={showManual || finished || !!recognized?.name || !!exampleFacts || Object.keys(manualFacts).length > 0}
+              showManual={() => setShowManual(true)} editFact={setEditing} recognized={!!suggestions} analyzing={analyzing} finished={finished} hasPhoto={hasPhoto}
+              goal={goalValue} setGoal={setGoal} points={sellingPoints} setPoints={setSellingPointsInput} note={extraPrompt} setNote={setExtraPrompt} />}
           <section className="home-output" aria-labelledby="home-output-title">
             <h2 id="home-output-title">出片设置</h2>
             <div className="home-settings" role="group" aria-label="出片设置">
@@ -331,10 +324,10 @@ function HomeWorkspace({ reuseId }: { reuseId: string | null }) {
               {!director && <label className="home-sound-only"><input type="checkbox" className="accent-coffee" checked={soundOnlyValue} onChange={(event) => setSoundOnly(event.target.checked)} />纯音效版（无口播）</label>}
             </div>
             <div className="home-submit">
-              <span className="home-eta" role="status"><Clock />
+              <span className="home-eta" role="status" data-invalid={showMissing}><Clock />
                 {needsVideoModel && !director ? <button type="button" className="home-inline-action" onClick={() => setModelsOpen(true)}>{startHint}</button> : startHint}
               </span>
-              <Button type="button" className="home-start-button" loading={start.isPending} disabled={hardDisabled || example.isPending} onClick={submit} icon={<Clapperboard className="size-4" />}>
+              <Button type={quickForm ? "submit" : "button"} form={quickForm ? "home-quick-form" : undefined} className="home-start-button" loading={start.isPending} disabled={hardDisabled || example.isPending} onClick={quickForm ? undefined : submit} icon={<Clapperboard className="size-4" />}>
                 {director ? "进入导演模式" : "一键出片"}<ArrowRight className="size-4" />
               </Button>
             </div>
@@ -359,9 +352,12 @@ function HomeWorkspace({ reuseId }: { reuseId: string | null }) {
       <section className="home-collection" id="templates" aria-labelledby="home-template-title">
         <div className="home-section-head">
           <h2 id="home-template-title">从模板开始</h2>
-          <div className="home-filters" role="group" aria-label="筛选模板">
-            {FILTERS.map(([key, label]) => <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
-          </div>
+          <Link to="/library" className="home-inline-action" aria-label="查看全部风格模板">
+            全部模板 <ChevronRight className="size-4" />
+          </Link>
+        </div>
+        <div className="studio-filters mb-2" role="group" aria-label="筛选模板">
+          {FILTERS.map(([key, label]) => <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
         </div>
         {templates.isPending && <p className="studio-message" role="status"><Spinner />正在加载模板…</p>}
         {templates.isError && <div className="studio-message"><p>模板加载失败</p><Button size="sm" variant="outline" onClick={() => void templates.refetch()}>重试</Button></div>}
@@ -403,7 +399,11 @@ function HomeWorkspace({ reuseId }: { reuseId: string | null }) {
       <ModelSettingsModal open={modelsOpen} onClose={() => setModelsOpen(false)} />
       {openTemplate && <TemplatePreviewDialog template={openTemplate} onDismiss={() => setOpenTemplate(null)} onUse={applyTemplate} />}
       {editing && <FactEditor key={editing} field={editing} initialValue={facts[editing]} close={() => setEditing(undefined)} save={(value) => {
-        setManualFacts((previous) => ({ ...previous, [editing]: value }));
+        updateFact(editing, value);
+        if (editing === "promo") {
+          setPromoChoice(undefined);
+          if ("placeholder" in promoFromText(value)) setPromoDraft(value);
+        }
       }} />}
     </main>
   );

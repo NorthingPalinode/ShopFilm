@@ -6,13 +6,13 @@ import type { ProjectSummary } from "../lib/types";
 
 export function WorksCard({ project, actions }: { project: ProjectSummary; actions?: ReactNode }) {
   return (
-    <article className="overflow-hidden rounded-lg border border-border-warm bg-surface shadow-card hover:border-strong">
+    <article className="studio-surface overflow-hidden border shadow-card">
       <Link to={projectUrl(project)} className="flex min-w-0 items-center gap-3.5 p-3.5">
         <div className="grid h-[104px] w-[74px] shrink-0 place-items-center overflow-hidden rounded-xl bg-subtle text-muted xl:h-[116px] xl:w-[92px]">
           {project.thumb ? <img src={project.thumb} className="size-full object-cover" alt="" /> : <Film className="size-6" />}
         </div>
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-[18px] font-extrabold">{project.title}</h3>
+          <h2 className="truncate text-[18px] font-extrabold">{project.title}</h2>
           <div className="mt-1 flex flex-wrap gap-x-1 text-[12px] text-secondary">
             {[project.category || "商品待填写", goalLabel(project.campaign_goal), project.status === "done" ? `${project.duration} 秒` : "双平台"].map((label, index) => <span key={index}>{index > 0 && " | "}{label}</span>)}
           </div>

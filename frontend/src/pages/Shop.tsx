@@ -50,7 +50,7 @@ function ShopForm({ initial }: { initial: ShopProfile & { end_card_seconds?: num
   );
   return (
     <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(230px,.62fr)] lg:gap-5">
-      <Card className="p-4 sm:p-6">
+      <Card className="studio-surface p-4 sm:p-6">
         <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); save.mutate(); }}>
           {imageControl("logo", "店铺 Logo", "正方形最好，会自动取品牌色")}
           <div className="grid gap-3 sm:grid-cols-2">
@@ -72,7 +72,7 @@ function ShopForm({ initial }: { initial: ShopProfile & { end_card_seconds?: num
           </div>
         </form>
       </Card>
-      <Card className="p-4 sm:p-6 md:sticky md:top-4">
+      <Card className="studio-surface p-4 sm:p-6 md:sticky md:top-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-1.5"><h2 className="text-xl font-extrabold">门店卡预览</h2><Badge>{profile.auto_end_card ? `结尾 ${cardSeconds} 秒` : "已关闭片尾卡"}</Badge></div>
         <div className="relative mx-auto flex aspect-[9/16] max-w-[300px] items-center overflow-hidden rounded-lg bg-canvas p-[6%] text-center shadow-popover">
           <div className="absolute inset-x-0 top-0 h-[34%]" style={{ background: profile.brand_color }} />
@@ -98,7 +98,8 @@ function ShopForm({ initial }: { initial: ShopProfile & { end_card_seconds?: num
 export default function Shop() {
   const query = useQuery({ queryKey: ["shop"], queryFn: api.shop });
   return <main className="app-width pb-18">
-    <div className="page-head"><h1>店铺资料</h1><p>管理招牌、营业信息和短片结尾的门店卡。</p></div>
+    <h1 className="studio-page-title">店铺资料</h1>
+    <p className="studio-page-description">管理招牌、营业信息和短片结尾的门店卡。</p>
     {query.data ? <ShopForm initial={query.data} /> : query.isPending ? <p className="studio-message" role="status"><Spinner /> 正在加载店铺资料…</p> : <div className="studio-message"><p>无法加载店铺资料 · {errMsg(query.error)}</p><Button size="sm" variant="outline" onClick={() => void query.refetch()}>重试</Button></div>}
   </main>;
 }

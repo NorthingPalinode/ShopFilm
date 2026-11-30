@@ -275,6 +275,140 @@ SUGAR_DUST = R(
     "点缀细节", risk="mid", crop=True, angle="斜俯拍 45°",
 )
 
+SHOP_DOORWAY = R(
+    "shop_doorway", "推门迎客", ("process",), "none", "环境全景", "缓慢前移",
+    "镜头从半开的门边缓缓向内移动，室内暖光逐渐映亮地面",
+    "门框留在画面一侧，店内的暖光占据中心",
+    "从无字木门边平视室内，只露门框、地面和模糊陈设，不出现店招、门牌或商品",
+    "一个连续机位缓缓向门内平移，半开的门保持不动，暖光与门框产生柔和视差",
+    "迎客氛围",
+)
+SHOP_PREP = R(
+    "shop_prep", "备货台掠过", ("process",), "none", "中景", "缓慢平移",
+    "镜头沿整理好的备货台平移，前景的空托盘和纸袋依次掠过",
+    "画面停在整齐的空托盘与备货台面",
+    "略俯拍开店前的备货台，只有整齐的空托盘、夹子和素色纸袋，不出现成品或人手",
+    "镜头从空托盘向待用纸袋缓缓横移，物品保持静止，清晨侧光划过台面",
+    "备货氛围", angle="斜俯拍 45°",
+)
+SHOP_QUIET = R(
+    "shop_quiet", "开门前的窗光", ("process",), "none", "环境全景", "固定机位",
+    "清晨窗光照进还没迎客的小店，椅边的树影轻轻移动",
+    "窗光落在空椅和干净的地面上，画面安静",
+    "清晨的店内空镜，拍窗边空椅和低斜光线，不出现人物、商品、钟表或日期文字",
+    "保持固定机位，地面上的树影轻轻晃动，空椅与窗框保持原位",
+    "预告氛围",
+)
+OVERHEAD_PRODUCT = R(
+    "overhead_product", "俯拍完整商品", ("hero", "process"), "product", "中近景", "轻微平移",
+    "俯拍完整商品，镜头轻微横移，保留原有容器和数量",
+    "商品居中，原图里的摆放方式和轮廓清晰可见",
+    "垂直俯拍，完整商品和容器边缘全部入画，只保留照片已有的份数、包装和摆放",
+    "保持商品、份数与包装静止，镜头在台面上方短距离横移，光线自然过渡",
+    "完整商品", angle="垂直俯拍",
+)
+# ---------------------------------------------------------------- dessert and retail packs
+PASTRY_FLAKES = R(
+    "pastry_flakes", "酥皮纹理微移", ("process",), "product", "微距特写", "缓慢平移",
+    "酥皮保持原样，镜头贴着已有的层叠边缘横移，柔光依次照亮纹理",
+    "焦点停在酥皮的层叠边缘，碎屑和商品都保持原位",
+    "从桌面近处拍可见的酥皮边缘，只截取照片里原有的纹理，保留真实烘烤颜色",
+    "微距镜头沿酥皮边缘缓慢横移，商品静置，酥皮不剥落",
+    "酥皮层次", needs="flaky_pastry", crop=True,
+)
+DESSERT_SLICE = R(
+    "dessert_slice", "切面层次横移", ("process",), "product", "特写", "缓慢平移",
+    "沿照片已有的切面匀速横移，依次拍清可见的层次和孔隙",
+    "镜头停在切面最清晰的位置，份量与形状保持原样",
+    "从切面正前方拍已切开的局部，切口朝镜头，后景虚化",
+    "镜头贴着可见切面平移，保留原有夹层、厚度和形状，不产生新的切口",
+    "切面结构", hook=True, needs="dessert_cut", crop=True,
+)
+DESSERT_SURFACE = R(
+    "dessert_surface", "甜品表面移焦", ("process",), "product", "微距特写", "固定机位",
+    "镜头固定，焦点从甜品近端移到表面中部，已有的纹理逐渐清晰",
+    "焦点停在原有表面，甜品和所有点缀保持原位",
+    "斜俯拍甜品原有表面的局部，近端纹理清晰，其余区域保持浅景深",
+    "固定机位，只做一次缓慢移焦，保留已有的纹理、点缀和颜色",
+    "表面细节", crop=True, angle="斜俯拍 45°",
+)
+DESSERT_OVERHEAD = R(
+    "dessert_overhead", "俯拍完整甜点", ("hero",), "product", "中近景", "缓慢下探",
+    "从正上方缓慢下降，完整呈现甜点原有摆放与轮廓",
+    "甜点轮廓完整，原有的摆放与承托物依然可见",
+    "垂直俯拍，完整甜点居中，保留照片原有的摆放和承托物，四周留有余量",
+    "相机垂直缓慢下降，主体保持完整，保留原有承托物和摆放方向",
+    "完整甜点", angle="垂直俯拍",
+)
+DESSERT_SIDE_LIGHT = R(
+    "dessert_side_light", "甜点侧逆光展示", ("hero",), "product", "中近景", "缓慢平移",
+    "沿桌缘从斜侧面平移，柔和侧光逐渐勾出整份甜点的轮廓",
+    "整份甜点清晰，轮廓和原来的摆放方式都能看见",
+    "低机位侧拍完整甜点，柔和侧逆光勾亮边缘，背景干净",
+    "相机沿桌缘小幅直线滑动，甜点保持完整静置，光线和摆放不变",
+    "轮廓厚度", angle="低角度仰拍",
+)
+DESSERT_OUTRO = R(
+    "dessert_outro", "甜品桌面留白", ("outro",), "product", "环境全景", "固定机位",
+    "甜品在画面下半部保持静置，桌面上的柔光慢慢移开",
+    "完整甜品留在下方，上方空出干净的位置",
+    "斜俯拍完整甜品和桌面，保留原有承托物，上方约 45% 留白",
+    "镜头固定，桌面光影轻轻变化，完整甜品维持原样并始终位于下半部",
+    "甜品收尾", angle="斜俯拍 45°",
+)
+PRODUCT_EDGE = R(
+    "product_edge", "商品边缘近拍", ("process",), "product", "微距特写", "缓慢平移",
+    "沿商品照片已有的一条边缘匀速横移，表面与轮廓交接处逐渐变清楚",
+    "边缘细节清晰，商品保持原来的形状与颜色",
+    "斜侧大特写，只拍原商品表面和边缘交接的一段，不新增零件或装饰",
+    "微距镜头沿原有边缘平稳移动，商品材质、轮廓和结构保持不变",
+    "边缘做工", hook=True, crop=True, angle="斜俯拍 45°",
+)
+PRODUCT_MATERIAL = R(
+    "product_material", "材质柔光扫过", ("process",), "product", "特写", "固定机位",
+    "商品静置，柔和高光缓缓扫过照片已有的表面纹理",
+    "高光停在表面一侧，原色与质地依然可辨",
+    "平视特写，画面只放大已有材质细节，侧光柔和且保留商品原色",
+    "保持机位和商品固定，只有柔和高光缓缓扫过，避免把哑光材质变成镜面",
+    "原有材质", crop=True,
+)
+PRODUCT_OVERHEAD = R(
+    "product_overhead", "俯拍陈列全貌", ("hero",), "product", "中近景", "缓慢平移",
+    "在上方缓缓平移，把同一件完整商品及其周围的陈列台面一同带入画面",
+    "商品处于画面中央，原有的包装与摆放方向清晰",
+    "垂直俯拍完整商品，保持原有包装和摆放方向，四周留出短距平移空间",
+    "俯拍机位短距离平滑横移，保持同一件商品、包装与摆放方向不变",
+    "陈列全貌", angle="垂直俯拍",
+)
+PRODUCT_FRONT_SLIDE = R(
+    "product_front_slide", "正面平移展示", ("hero",), "product", "中近景", "缓慢平移",
+    "镜头在商品正前方短距横移，让完整正面与背景之间产生轻微视差",
+    "正面保持清楚，商品轮廓完整居中",
+    "从与商品等高的位置拍正面，完整轮廓入画，背景简洁",
+    "镜头平行于正面缓慢横移，不转动商品，不补绘背面、零件或包装内容",
+    "商品正面",
+)
+PRODUCT_CONTEXT = R(
+    "product_context", "商品陈列带环境", ("process",), "product", "环境全景", "缓慢推近",
+    "从商品所在的整洁陈列环境缓缓推近，主体逐渐从柔和的背景中突出",
+    "原商品完整，背景陈设轻微虚化",
+    "平视广角拍完整商品与周围陈列空间，邻近留空，避免生成同款副本",
+    "相机连续缓慢推近，同一件商品完整保持静止，背景不增加文字与同款商品",
+    "陈列环境",
+)
+PRODUCT_CLEAN_OUTRO = R(
+    "product_clean_outro", "商品净背景定格", ("outro",), "product", "环境全景", "固定机位",
+    "商品静置，镜头保持稳定，侧面的柔光轻微转淡",
+    "原商品完整位于下半部，上方保留统一的净背景",
+    "平视远拍，原商品在画面下半部，背景简洁，上方约 45% 留白",
+    "固定机位，商品及原有包装保持不变，柔和光线逐渐平稳，留白保持干净",
+    "商品信息留白",
+)
+
+# Saved storyboards and custom templates may still refer to retired built-in shots by ID.
+TEMPLATE_SCENES = (SHOP_DOORWAY, SHOP_PREP, SHOP_QUIET)
+TEMPLATE_RECIPES = (*TEMPLATE_SCENES, OVERHEAD_PRODUCT)
+
 PACKS: dict[str, tuple[Recipe, ...]] = {
     "drink": (
         BROWN_SUGAR_DRIP, PEARL_DROP, MILK_MARBLING, MILK_TEA_ICE_DROP,
@@ -283,12 +417,18 @@ PACKS: dict[str, tuple[Recipe, ...]] = {
         ICE_FLOAT, GARNISH_DROP, INGREDIENT_MACRO, SCENE_WINDOW, LIGHT_SWEEP,
         HAND_PICKUP, ORBIT, PULL_BACK_OUTRO, STILL_OUTRO,
     ),
-    "dessert": (MACRO_PUSH, SUGAR_DUST, STEAM_RISE, INGREDIENT_MACRO, BAR_HERO, WINDOW_HOLD, LIGHT_SWEEP,
-                HAND_PICKUP, ORBIT, PULL_BACK_OUTRO, STILL_OUTRO),
-    "generic": (MACRO_PUSH, INGREDIENT_MACRO, BAR_HERO, WINDOW_HOLD, LIGHT_SWEEP, HAND_PICKUP, ORBIT,
-                PULL_BACK_OUTRO, STILL_OUTRO),
+    "dessert": (
+        PASTRY_FLAKES, DESSERT_SLICE, DESSERT_SURFACE, DESSERT_OVERHEAD, DESSERT_SIDE_LIGHT, DESSERT_OUTRO,
+        MACRO_PUSH, SUGAR_DUST, STEAM_RISE, INGREDIENT_MACRO, BAR_HERO, WINDOW_HOLD, LIGHT_SWEEP,
+        HAND_PICKUP, ORBIT, PULL_BACK_OUTRO, STILL_OUTRO,
+    ),
+    "generic": (
+        PRODUCT_EDGE, PRODUCT_MATERIAL, PRODUCT_OVERHEAD, PRODUCT_FRONT_SLIDE, PRODUCT_CONTEXT, PRODUCT_CLEAN_OUTRO,
+        MACRO_PUSH, INGREDIENT_MACRO, BAR_HERO, WINDOW_HOLD, LIGHT_SWEEP, HAND_PICKUP, ORBIT, PULL_BACK_OUTRO, STILL_OUTRO,
+    ),
 }
 BY_ID: dict[str, Recipe] = {r.id: r for pack in PACKS.values() for r in pack}
+BY_ID.update((r.id, r) for r in TEMPLATE_RECIPES)
 DRINK_HOOKS = {ICE_DROP.id, FRUIT_SPLASH.id}
 CRAFT_HOOKS = {
     MATCHA_WHISK.id, BREW_EXTRACT.id, FRESH_PREP.id, POUR_LAYER.id,
@@ -325,12 +465,14 @@ _NEGATED_FRUIT = re.compile(
 )
 _ABSENT_FRUIT = re.compile(r"(?:不含|不加|没有|看不到|未见|无)(?:可见的?|新鲜|任何)?(?:水果|鲜果|果片)")
 _LAYER_WORDS = re.compile(r"渐变分层|上下(?:两|多)层|颜色渐变|分层|渐变|层次")
+_DESSERT_CUT_WORDS = re.compile(r"切面|截面|剖面")
+_FLAKY_PASTRY_WORDS = re.compile(r"酥皮|可颂|羊角面包")
 _POWDER_WORDS = re.compile(r"抹茶|可可|咖啡粉|肉桂|黑芝麻|紫薯粉|芋头粉|豆乳粉|奶粉|茶粉|巧克力粉|粉末")
 _NEGATED_TRAIT = re.compile(
     r"(?:不添加|不使用|不含有?|不加|不呈现|没有|看不出|看不到|未见|无)"
     r"(?:明显的?|清晰的?|可见的?|任何|额外的?)*$"
 )
-_NEGATED_TRAIT_END = re.compile(r"(?:不明显|不清晰|看不出|不存在)")
+_NEGATED_TRAIT_END = re.compile(r"(?:不明显|不清晰|看不出|看不到|不可见|不存在)")
 
 
 def fruit_detail(brief) -> str:
@@ -427,6 +569,11 @@ def _traits(brief) -> set[str]:
         t.add("fruit")
     if any(not absent for _, absent in _trait_mentions(vf, _LAYER_WORDS)):
         t.add("layered")
+    if any(not absent for _, absent in _trait_mentions(vf, _DESSERT_CUT_WORDS)):
+        t.add("dessert_cut")
+    pastry_mentions = list(_trait_mentions(vf, _FLAKY_PASTRY_WORDS))
+    if any(not absent for _, absent in (pastry_mentions or _trait_mentions(name, _FLAKY_PASTRY_WORDS))):
+        t.add("flaky_pastry")
     if powder_detail(brief):
         t.add("powder")
     if "抹茶" in all_text and not re.search(r"(?:不含|无|没有)抹茶", all_text):
@@ -478,7 +625,8 @@ def menu_text(recipes: list[Recipe]) -> str:
     return "\n".join(lines)
 
 
-def drink_plan(recipes: list[Recipe], count: int, preferred: list[str] | None = None) -> list[Recipe]:
+def drink_plan(recipes: list[Recipe], count: int, preferred: list[str] | None = None, *,
+               prefer_shots: bool = False) -> list[Recipe]:
     """Story-driven commercial arc: craft/process (non-product) first -> faithful product hero/lifestyle -> clean outro."""
     if not any("hero" in r.roles for r in recipes):
         recipes = [*recipes, LIGHT_SWEEP, STILL_OUTRO]
@@ -547,6 +695,14 @@ def drink_plan(recipes: list[Recipe], count: int, preferred: list[str] | None = 
             prefer_safe=any(r.risk != "low" for r in used),
         ))
     plan = [opening, *([feature] if feature else []), *extras, hero, outro]
+    if prefer_shots:
+        # Start with the template's sequence, keeping the usual drink plan for inapplicable shots.
+        by_id = {recipe.id: recipe for recipe in recipes}
+        pools = [process] * (count - 2) + [heroes_pool, outros_pool]
+        for index, (recipe_id, pool) in enumerate(zip(preferred, pools)):
+            recipe = by_id.get(recipe_id)
+            if recipe in pool and (index == 0 or recipe_id not in DRINK_HOOKS):
+                plan[index] = recipe
     return ensure_variety(plan, recipes, ["process"] * (count - 2) + ["hero", "outro"])
 
 
@@ -572,17 +728,17 @@ def alternate_angle(recipe: Recipe | None, neighbors: list[Recipe]) -> str:
 
 
 def is_ingredient_or_craft(recipe: Recipe) -> bool:
-    return recipe.ref_mode == "none" and recipe.id != SCENE_WINDOW.id
+    return recipe.ref_mode == "none" and recipe not in (SCENE_WINDOW, *TEMPLATE_SCENES)
 
 
-def ensure_variety(plan: list[Recipe], recipes: list[Recipe], roles: list[str]) -> list[Recipe]:
+def ensure_variety(plan: list[Recipe], recipes: list[Recipe], roles: list[str], *, require_craft: bool = True) -> list[Recipe]:
     """Keep the preferred sequence wherever it can meet the coverage rules."""
     if len(plan) < 3:
         return plan
     pools = [[recipe for recipe in recipes if role in recipe.roles] or [preferred]
              for role, preferred in zip(roles, plan)]
-    needs_craft = any(role == "process" and any(map(is_ingredient_or_craft, pool))
-                      for role, pool in zip(roles, pools))
+    needs_craft = require_craft and any(role == "process" and any(map(is_ingredient_or_craft, pool))
+                                        for role, pool in zip(roles, pools))
 
     def complete(chosen: list[Recipe], scales: set[str], has_craft: bool, risky: bool) -> list[Recipe] | None:
         i = len(chosen)

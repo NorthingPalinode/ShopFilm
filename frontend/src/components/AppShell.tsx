@@ -1,15 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Film, Layers, LayoutGrid, SlidersHorizontal, Store } from "lucide-react";
-import { Suspense, useEffect, useState } from "react";
-import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
+import { Suspense, useEffect, useState, type CSSProperties } from "react";
+import { Link, matchPath, Outlet, useLocation } from "react-router-dom";
 import { api } from "../lib/api";
 import { projectUrl, STEPS } from "../lib/production";
 import { Brand } from "./Brand";
 import { ModelSettingsModal } from "./ModelSettingsModal";
 import { Spinner } from "./ui";
 
+const NAV_ITEMS = [
+  { to: "/", label: "创作台", icon: LayoutGrid, paths: ["/"] },
+  { to: "/library", label: "素材模板库", icon: Layers, paths: ["/library", "/templates/:id"] },
+  { to: "/works", label: "我的作品", icon: Film, paths: ["/works", "/p/:id", "/film/:id"] },
+  { to: "/shop", label: "店铺资料", icon: Store, paths: ["/shop"] },
+];
+
 export default function AppShell() {
   const { pathname } = useLocation();
+  const activeNav = NAV_ITEMS.findIndex(({ paths }) => paths.some((path) => matchPath(path, pathname)));
   const [modelsOpen, setModelsOpen] = useState(false);
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
   const models = useQuery({ queryKey: ["models"], queryFn: api.models });
@@ -19,8 +27,8 @@ export default function AppShell() {
     queryFn: api.listProjects,
     refetchInterval: (query) => query.state.data?.some((project) => project.status === "running") ? 2000 : false,
   });
-  const recentList = (projects.data ?? []).slice(0, 3);
   const totalWorks = projects.data?.length ?? 0;
+  const recent = projects.data?.slice(0, 3) ?? [];
   const registry = models.data;
   const currentVideo = registry?.slots.video.find((profile) => profile.id === registry.active.video);
   const mock = import.meta.env.DEV && registry && (["llm", "image", "video"] as const).some(
@@ -35,52 +43,60 @@ export default function AppShell() {
       <header className="studio-rail">
         <div className="studio-rail-top">
           <Brand />
-          <nav aria-label="主导航" className="studio-nav">
-            <NavLink end to="/">
-              <LayoutGrid /> <span>创作台</span>
-            </NavLink>
-            <NavLink to="/library" className={/^\/templates\//.test(pathname) ? "app-nav-active" : undefined}>
-              <Layers /> <span>素材模板库</span>
-            </NavLink>
-            <NavLink to="/works" className={/^\/(film|p)\//.test(pathname) ? "app-nav-active" : undefined}>
-              <Film /> <span className="flex-1">我的作品</span>
-              {totalWorks > 0 && <em className="studio-nav-count">{totalWorks}</em>}
-            </NavLink>
-            <NavLink to="/shop" title={shopName || undefined}>
-              <Store /> <span>店铺资料</span>
-            </NavLink>
+          <nav aria-label="主导航" className="studio-nav" style={{ "--active-row": activeNav } as CSSProperties}>
+            {activeNav >= 0 && (
+              <span className="studio-nav-track" aria-hidden="true">
+                <span className="studio-nav-indicator" />
+              </span>
+            )}
+            {NAV_ITEMS.map(({ to, label, icon: Icon }, index) => (
+              <Link
+                key={to}
+                to={to}
+                title={to === "/shop" ? shopName || undefined : undefined}
+                aria-current={index === activeNav ? (matchPath(to, pathname) ? "page" : "location") : undefined}
+              >
+                <Icon aria-hidden="true" />
+                <span>{label}</span>
+                {to === "/works" && totalWorks > 0 && <em className="studio-nav-count">{totalWorks}</em>}
+              </Link>
+            ))}
           </nav>
         </div>
 
         <section className="studio-rail-recent" aria-label="最近拍摄">
-          <div className="studio-rail-section-head">
-            <p>最近拍摄</p>
-            {totalWorks > 3 && <Link to="/works">全部</Link>}
+          <div className="studio-rail-recent-head">
+            <h2>最近拍摄</h2>
+            {totalWorks > recent.length && <Link to="/works" aria-label="查看全部作品">全部</Link>}
           </div>
-          {recentList.length > 0 ? (
-            <div className="studio-rail-list">
-              {recentList.map((item) => {
-                const active = pathname === `/p/${item.id}` || pathname === `/film/${item.id}`;
-                const statusTone = item.status === "done" ? "ok" : item.status === "running" ? "run" : "draft";
-                const statusLabel = item.status === "done" ? "已完成" : item.status === "running" ? "拍摄中" : (STEPS[item.step - 1] || "草稿");
+          {recent.length > 0 ? (
+            <ul className="studio-rail-recent-list">
+              {recent.map((project) => {
+                const current = pathname === `/p/${project.id}` || pathname === `/film/${project.id}`;
+                const tone = project.status === "done" ? "ok" : project.status === "running" ? "run" : "draft";
+                const status = project.status === "done" ? "已完成" : project.status === "running" ? "拍摄中" : STEPS[project.step - 1] || "草稿";
                 return (
-                  <Link key={item.id} to={projectUrl(item)} title={item.title} className={active ? "studio-rail-item is-active" : "studio-rail-item"}>
-                    <span className="studio-rail-thumb">
-                      {item.thumb ? <img src={item.thumb} alt="" /> : <Film className="size-4 text-muted" />}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <b className="block truncate">{item.title}</b>
-                      <small className="studio-rail-status">
-                        <i className={`studio-dot studio-dot-${statusTone}`} aria-hidden="true" />
-                        {statusLabel}
-                      </small>
-                    </span>
-                  </Link>
+                  <li key={project.id}>
+                    <Link to={projectUrl(project)} title={project.title} aria-current={current ? "true" : undefined} className="studio-rail-recent-link">
+                      <span className="studio-rail-recent-thumb">
+                        {project.thumb ? <img src={project.thumb} alt="" /> : <Film className="size-4 text-muted" aria-hidden="true" />}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <b className="block truncate">{project.title}</b>
+                        <small className="studio-rail-status">
+                          <i className={`studio-dot studio-dot-${tone}`} aria-hidden="true" />
+                          {status}
+                        </small>
+                      </span>
+                    </Link>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           ) : (
-            <p className="studio-rail-empty">上传商品图，拍出你的第一支小店短片</p>
+            <p className="px-1 py-2 text-xs text-muted" role="status">
+              {projects.isPending ? "正在加载作品…" : projects.isError ? "作品加载失败" : "还没有最近作品"}
+            </p>
           )}
         </section>
 

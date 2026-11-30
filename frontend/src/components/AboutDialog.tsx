@@ -38,9 +38,11 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
       <ul className="space-y-1.5 text-[13px] text-muted">
         {(bgm.data ?? []).map((b) => (
           <li key={b.id}>
-            背景音乐「{b.title}」— {b.author}，{b.license}
+            背景音乐「{b.title}」— {b.license}
+            {b.source_url && <> · <a className="underline" href={b.source_url} target="_blank" rel="noreferrer">原曲</a></>}
           </li>
         ))}
+        <li>发布时请保留曲名、作者和<a className="underline" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">授权链接</a>。</li>
         <li>字体：Noto Sans SC（SIL Open Font License 1.1）</li>
         <li>口播写作与声音处理参考开源项目 syydaniel/kaikou（MIT）</li>
         <li>每次生成的文案、画面、配音和成片都会存档。</li>

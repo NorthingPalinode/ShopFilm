@@ -22,7 +22,7 @@ cd frontend && npm install && npm run dev
 ```
 
 首次启动会自动生成：示例商品占位图（`backend/assets/demo/`）、程序合成音效与字幕用粗体字体实例（`storage/cache/`）。
-背景音乐为 Kevin MacLeod（incompetech.com）的 8 首曲目，CC BY 4.0，**成片发布时需署名**（界面「模型说明」里有完整署名）。
+背景音乐为 Kevin MacLeod（incompetech.com）的 16 首曲目，CC BY 4.0，**成片发布时需署名**（界面「模型与音乐署名」里可查看曲名和授权；新增节选的来源见 [曲目表](backend/assets/bgm/README.md)）。
 
 ## 模型配置
 

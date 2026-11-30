@@ -210,6 +210,7 @@ export interface ShotRecipeItem {
   name: string;
   pack: string;
   pack_label: string;
+  packs?: string[];
   roles: string[];
   ref_mode: "product" | "none";
   scale: string;
@@ -337,6 +338,7 @@ export interface Bgm {
   tags?: string[];
   author: string;
   license: string;
+  source_url?: string;
   url: string;
 }
 

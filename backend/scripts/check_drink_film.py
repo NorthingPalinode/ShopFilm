@@ -340,6 +340,84 @@ class DrinkChecks(unittest.TestCase):
 
         asyncio.run(build())
 
+    def test_recipe_catalog_and_non_drink_storyboards(self):
+        response = TestClient(app, client=("127.0.0.1", 50000)).get("/api/recipes")
+        self.assertEqual(response.status_code, 200)
+        catalog = response.json()
+        self.assertEqual(len(catalog), len({item["id"] for item in catalog}))
+        for pack in ("dessert", "generic"):
+            self.assertEqual(
+                {item["id"] for item in catalog if pack in item["packs"]},
+                {recipe.id for recipe in shot_recipes.PACKS[pack]},
+            )
+        shared = next(item for item in catalog if item["id"] == "macro_push")
+        self.assertEqual(shared["packs"], ["drink", "dessert", "generic"])
+
+        cake = brief("芝士蛋糕", "照片里的切面能看见两层纹理")
+        cake.category = "甜品"
+        retail = brief("手工陶瓷花瓶", "哑光釉面，正面为弧形")
+        retail.category = "零售"
+        for product, template_id, expected in (
+            (cake, "cake-details", {"dessert_slice", "dessert_overhead", "dessert_outro"}),
+            (retail, "retail", {"product_edge", "product_material", "product_front_slide", "product_clean_outro"}),
+        ):
+            with self.subTest(template=template_id):
+                preset = templates.find(template_id)
+                concept = SimpleNamespace(script_summary="介绍新品", style_bible=preset["style_bible"])
+                with patch.object(director, "_use_real_llm", return_value=False):
+                    shots, _ = asyncio.run(director.generate_template_storyboard(product, concept, preset, 4, True, 30))
+                self.assertTrue(expected.issubset({shot["recipe"] for shot in shots}))
+                self.assertTrue(all(shot["primary_action"] and shot["end_state"] for shot in shots))
+        cake.visual_features = "整只蛋糕，切面不可见"
+        plan = templates.plan(templates.find("cake-details"), cake, 4, True)
+        self.assertEqual(plan[1][1].id, "dessert_surface")
+
+    def test_curated_template_keeps_eligible_shots(self):
+        preset = templates.find("summer-cool")
+        with_fruit = brief(features="杯中有冰块、柠檬片，杯壁有水珠")
+        plan = templates.plan(preset, with_fruit, 4, True)
+        self.assertEqual([recipe.id for _, recipe in plan], [shot["id"] for shot in preset["shots"]])
+        self.assertEqual([role for role, _ in plan], ["process", "process", "hero", "outro"])
+
+        hot_tea = brief("热红茶", "茶汤清透，杯口有热气")
+        hot_tea.ingredients = ["红茶"]
+        plan = templates.plan(preset, hot_tea, 4, True)
+        allowed = shot_recipes.recipes_for(hot_tea, True, 4)
+        self.assertTrue(all(recipe in allowed for _, recipe in plan))
+        self.assertTrue(all(recipe.id != "condensation" for _, recipe in plan))
+
+    def test_opening_templates_use_distinct_scenes_and_cuts(self):
+        b = brief("手工饼干", "原味饼干放在纸盒里")
+        b.category, b.ingredients = "烘焙", ["面粉"]
+        prep = templates.find("opening-prep")
+        for has_photo in (True, False):
+            with self.subTest(has_photo=has_photo):
+                plan = templates.plan(prep, b, prep["shot_count"], has_photo)
+                self.assertEqual(plan[0][1].id, "shop_prep")
+                self.assertEqual(plan[0][1].ref_mode, "none")
+        self.assertTrue(all(r.id != "shop_prep" for r in shot_recipes.recipes_for(b)))
+
+        preset = templates.find("opening-perks")
+        concept = SimpleNamespace(script_summary="开业活动", style_bible=preset["style_bible"])
+        shots, _ = asyncio.run(director.generate_template_storyboard(b, concept, preset, 4, True, 30))
+        self.assertEqual(shots[-2]["recipe"], "overhead_product")
+        self.assertEqual(shots[-2]["ref_mode"], "product")
+        self.assertEqual([shot["transition_in"] for shot in shots], ["", "none", "none", "none"])
+
+        b.raw_prompt = "周六上午十点开业，想用备货花絮介绍手工饼干。"
+        concept.style_bible = prep["style_bible"]
+        narration = director.TemplateScriptOut(lines=[
+            "小店周六上午十点开业", "先给大家看看今天烤的饼干",
+            "这就是我们准备好的手工饼干", "欢迎关注小店的开业消息",
+        ])
+        with patch.object(director, "_use_real_llm", return_value=True), patch.object(
+            director, "llm_json", new_callable=AsyncMock, return_value=narration
+        ) as llm:
+            shots, _ = asyncio.run(director.generate_template_storyboard(b, concept, prep, 4, True, 30))
+        self.assertEqual(shots[0]["narration_text"], narration.lines[0])
+        self.assertIn(b.raw_prompt, llm.call_args.args[2])
+        self.assertIn(prep["description"], llm.call_args.args[2])
+
     def test_duration_and_storyboard(self):
         async def build():
             b = brief()

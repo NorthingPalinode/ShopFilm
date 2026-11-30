@@ -412,17 +412,27 @@ async def generate_template_storyboard(brief, concept, template: dict, count: in
     if not drink:
         roles, preferred = map(list, zip(*plan))
         allowed = list(dict.fromkeys([*shot_recipes.recipes_for(brief, has_photo, count), *preferred]))
-        plan = list(zip(roles, shot_recipes.ensure_variety(preferred, allowed, roles)))
+        require_craft = any(shot_recipes.is_ingredient_or_craft(recipe) for recipe in preferred)
+        plan = list(zip(roles, shot_recipes.ensure_variety(preferred, allowed, roles, require_craft=require_craft)))
     opening = plan[0][1]
     short = drink and shot_recipes.allows_short_opening(opening.id, 0, opening.ref_mode)
     lengths = templates.shot_durations(templates.duration_for(count, max_duration), [role for role, _ in plan], short)
     target = narration_target(count, max_duration)
     name = brief.name or "这款新品"
     offer = "，".join(value for value in (brief.price_text, brief.promo_text) if value)
+    style = concept.style_bible or {}
+    opening_campaign = template.get("goal") == "opening" and bool(template.get("prefer_shots"))
+    fast_cuts = opening_campaign and style.get("pace") == "快节奏"
     defaults = ([name + "上新了"] + ["近看更有细节"] * (count - 3)
                 + [offer or f"{name}今天开卖", "路过小店，进来坐坐"])
+    if opening_campaign:
+        defaults[0] = "跟大家分享小店的开业消息"
+        defaults[-2] = offer or f"来看看我们的{name}"
+        defaults[-1] = "欢迎关注小店的开业消息"
     lines = defaults
     if not sound_only and _use_real_llm():
+        opening_details = (getattr(brief, "raw_prompt", "") or "").strip()[:600] if opening_campaign else ""
+        detail_line = f"商家原始需求（用于明确填写的开业日期、门店地址和试吃规则）：{opening_details}\n" if opening_details else ""
         outline = "\n".join(
             f"第{i + 1}镜：{recipe.name}，画面：{recipe.frame}，口播约 {6 if i == 0 and short else target} 字"
             for i, (_, recipe) in enumerate(plan)
@@ -431,14 +441,16 @@ async def generate_template_storyboard(brief, concept, template: dict, count: in
             TemplateScriptOut,
             "为抖音和小红书共用的竖屏片写逐镜口播。按给定顺序只写口播，不修改动作。"
             "每镜说完整一句，结合画面和已确认的商品细节，按建议字数写成能自然接续的口播。价格与优惠只在倒数第二镜提一次，结尾邀请到店。"
+            + ("按模板用途区分开业预告、试营业和正式开业。只有事实明确时才说具体日期、地址、试吃规则或活动；不编造客流。" if opening_campaign else "")
             + KAIKOU_SPOKEN_RULES + FACT_RULES,
             f"商品事实：{json.dumps(brief_dict(brief), ensure_ascii=False)}\n需求：{concept.script_summary}\n"
+            f"模板用途：{template.get('description', '')}\n"
+            f"{detail_line}"
             f"{outline}\n输出 JSON 对象 lines，含 {count} 条逐镜口播。",
             purpose="template_narration",
         )
         if len(result.lines) == count:
             lines = result.lines
-    style = concept.style_bible or {}
     set_zh = style.get("set") or "统一场景与道具，保持原有商品外观"
     shots = []
     for i, (role, recipe) in enumerate(plan):
@@ -448,6 +460,9 @@ async def generate_template_storyboard(brief, concept, template: dict, count: in
             if fact_issues(line, brief.price_text, brief.promo_text) or find_extreme_words(line):
                 line = "欢迎到店看看"
         ref_mode = recipe.ref_mode if has_photo else "none"
+        transition = templates.drink_transition(i, role, plan[i - 1][1].id if i else "") if drink else ("fade" if i else "")
+        if i and fast_cuts:
+            transition = "none"
         shot = ShotOut(
             shot_type=role, title=recipe.name, duration_sec=lengths[i],
             camera_scale=recipe.scale, camera_movement=recipe.camera, recipe=recipe.id,
@@ -456,7 +471,7 @@ async def generate_template_storyboard(brief, concept, template: dict, count: in
             narration_text=line, subtitle_text=line,
             keyframe_prompt=f"{style.get('lighting', '')}. {recipe.frame}",
             video_prompt=recipe.motion, ref_mode=ref_mode, primary_action=recipe.action, end_state=recipe.end_state,
-            transition_in=templates.drink_transition(i, role, plan[i - 1][1].id if i else "") if drink else ("fade" if i else ""),
+            transition_in=transition,
             keywords=[word for word in (brief.name, brief.price_text) if word and word in line],
         )
         shots.append(shot.model_dump())

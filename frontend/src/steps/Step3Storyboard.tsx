@@ -416,6 +416,7 @@ function ShotCard({
             )}
           </div>
         </div>
+        {shot.recipe_name && <p className="text-xs text-muted">镜头配方 · <span className="font-semibold text-secondary">{shot.recipe_name}</span></p>}
         <p className="text-[12px] leading-relaxed text-secondary">{shotDescription(shot)}</p>
         {kt?.status === "failed" && (
           <div className="rounded-lg bg-red-50 p-2.5 text-[12px] text-danger">

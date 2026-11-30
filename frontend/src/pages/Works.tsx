@@ -20,10 +20,10 @@ export default function Works() {
   const visible = projects.data?.filter((project) => filter === "all" || project.status === filter) ?? [];
   return (
     <main className="app-width pb-18">
-      <div className="page-head"><h1>我的作品</h1></div>
-      <div className="section-head border-t border-border-warm pt-3">
-        <div className="flex flex-wrap gap-1" aria-label="作品状态">
-          {FILTERS.map(([id, label]) => <button key={id} className="goal-chip" aria-pressed={id === filter} onClick={() => setFilter(id)}>{label}</button>)}
+      <h1 className="studio-page-title">我的作品</h1>
+      <div className="section-head items-center">
+        <div className="studio-filters" role="group" aria-label="作品状态">
+          {FILTERS.map(([id, label]) => <button key={id} aria-pressed={id === filter} onClick={() => setFilter(id)}>{label}</button>)}
         </div>
         <Link className="studio-primary-link" to="/"><Plus className="size-4" /> 新短片</Link>
       </div>

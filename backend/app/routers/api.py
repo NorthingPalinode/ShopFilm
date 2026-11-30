@@ -284,18 +284,18 @@ def list_templates():
 @router.get("/recipes")
 def list_recipes():
     pack_labels = {"drink": "饮品", "dessert": "甜品烘焙", "generic": "通用商品"}
-    seen: set[str] = set()
-    items = []
+    items: dict[str, dict] = {}
     for pack_id, recipes in shot_recipes.PACKS.items():
         for r in recipes:
-            if r.id in seen:
+            if r.id in items:
+                items[r.id]["packs"].append(pack_id)
                 continue
-            seen.add(r.id)
-            items.append({
+            items[r.id] = {
                 "id": r.id,
                 "name": r.name,
                 "pack": pack_id,
                 "pack_label": pack_labels.get(pack_id, pack_id),
+                "packs": [pack_id],
                 "roles": list(r.roles),
                 "ref_mode": r.ref_mode,
                 "scale": r.scale,
@@ -304,8 +304,8 @@ def list_recipes():
                 "job": r.job,
                 "risk": r.risk,
                 "hook": r.hook,
-            })
-    return items
+            }
+    return list(items.values())
 
 
 @router.put("/shop")
@@ -456,6 +456,8 @@ def reuse_project(pid: str, db: Session = Depends(get_db)):
     p = ops.create_project(db)
     for field in ("campaign_goal", "target_shot_count", "video_profile_id", "video_resolution", "video_last_frame", "voice_key", "voice_style", "speech_rate", "template_id", "bgm_id", "subtitle_style", "use_native_audio", "sound_only"):
         setattr(p, field, getattr(source, field))
+    if p.template_id and not templates.find(p.template_id):
+        p.template_id = None
     shots = ops.project_shots(db, source)
     if shots and not p.sound_only:
         p.target_shot_count = max(3, min(8, len(shots)))

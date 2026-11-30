@@ -12,7 +12,7 @@ export type ProductFact = keyof typeof FACT_LABELS;
 export type ProductFacts = Record<ProductFact, string>;
 
 const EMPTY_FACTS = { name: "补商品名", price: "补售价", promo: "无促销", category: "选品类" };
-const CATEGORIES = ["饮品", "咖啡", "甜品烘焙", "餐食轻食", "好物零售"];
+export const PRODUCT_CATEGORIES = ["饮品", "咖啡", "甜品烘焙", "餐食轻食", "好物零售"];
 
 export function FactChips({ facts, edit }: { facts: ProductFacts; edit: (key: ProductFact) => void }) {
   return (
@@ -66,15 +66,15 @@ export function FactEditor({ field, initialValue, save, close }: {
           placeholder={field === "promo" ? "没有促销可留空" : undefined}
           className={`mt-1 ${inputCls}`}
         />
-        {field === "category" && <datalist id="home-fact-categories">{CATEGORIES.map((category) => <option key={category} value={category} />)}</datalist>}
+        {field === "category" && <datalist id="home-fact-categories">{PRODUCT_CATEGORIES.map((category) => <option key={category} value={category} />)}</datalist>}
         <div className="mt-4 flex justify-end"><Button type="submit">保存修改</Button></div>
       </form>
     </dialog>
   );
 }
 
-export function HomePhotos({ files, inheritedUrls, change, picker }: {
-  files: File[]; inheritedUrls: string[]; change: (files: File[]) => void; picker: Ref<HTMLButtonElement>;
+export function HomePhotos({ files, inheritedUrls, change, picker, detailed = false }: {
+  files: File[]; inheritedUrls: string[]; change: (files: File[]) => void; picker: Ref<HTMLButtonElement>; detailed?: boolean;
 }) {
   const upload = useRef<HTMLInputElement>(null);
   const replace = useRef<HTMLInputElement>(null);
@@ -96,8 +96,13 @@ export function HomePhotos({ files, inheritedUrls, change, picker }: {
     if (replacing && files.length) change(files.map((file, index) => index === active ? images[0] : file));
     else {
       change([...files, ...images].slice(0, 3));
-      setSelectedIndex(0);
+      if (!detailed) setSelectedIndex(0);
     }
+  }
+
+  function removePhoto() {
+    change(files.filter((_, index) => index !== active));
+    setSelectedIndex(0);
   }
 
   return (
@@ -119,15 +124,13 @@ export function HomePhotos({ files, inheritedUrls, change, picker }: {
       }} />
       <button ref={picker} type="button" className="home-photo-picker" onClick={() => (urls.length ? replace : upload).current?.click()}>
         {urls.length ? <><img src={urls[active]} alt={`商品照片 ${active + 1}`} /><strong>更换照片</strong></>
-          : <><ImagePlus /><strong>添加商品照片</strong><small>点击或拖入</small></>}
+          : <><ImagePlus /><strong>{detailed ? "上传商品照片" : "添加商品照片"}</strong><small>点击或拖入</small></>}
       </button>
-      {!!files.length && <button type="button" className="home-photo-remove" aria-label="移除当前照片" onClick={() => {
-        change(files.filter((_, index) => index !== active));
-        setSelectedIndex(0);
-      }}><X /></button>}
-      {!!urls.length && <div className="home-photo-tools" data-compact={files.length === 1}>
+      {!detailed && !!files.length && <button type="button" className="home-photo-remove" aria-label="移除当前照片" onClick={removePhoto}><X /></button>}
+      {!!urls.length && <div className="home-photo-tools" data-compact={!detailed && files.length === 1}>
         {urls.length > 1 && urls.map((url, index) => <button key={url} type="button" aria-label={`查看第 ${index + 1} 张照片`} aria-pressed={active === index} onClick={() => setSelectedIndex(index)}><img src={url} alt="" /></button>)}
         {!!files.length && files.length < 3 && <button type="button" onClick={() => upload.current?.click()} aria-label="再加一张照片"><ImagePlus /></button>}
+        {detailed && !!files.length && <button type="button" aria-label="移除当前照片" onClick={removePhoto}><X /></button>}
       </div>}
     </div>
   );

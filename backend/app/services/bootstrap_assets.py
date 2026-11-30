@@ -20,6 +20,21 @@ from .media import run_ffmpeg
 DEMO_DIR = ASSETS_DIR / "demo"
 BGM_DIR = ASSETS_DIR / "bgm"
 
+
+def _bgm_excerpt(track_id: str, title: str, mood: str, tags: list[str], original: str, isrc: str) -> dict:
+    author = "Kevin MacLeod (incompetech.com)"
+    return {
+        "id": track_id,
+        "title": title,
+        "mood": mood,
+        "tags": tags,
+        "author": author,
+        "license": f"“{original}” {author} · CC BY 4.0 · 60 秒节选，已调整响度",
+        "source_url": f"https://incompetech.com/music/royalty-free/index.html?isrc={isrc}",
+        "file": f"{track_id}.m4a",
+    }
+
+
 # Real royalty-free music (CC BY 4.0, credit required — see AboutDialog / export notes).
 BGM_TRACKS = [
     {
@@ -94,6 +109,22 @@ BGM_TRACKS = [
         "license": "“Local Forecast - Elevator” Kevin MacLeod (incompetech.com) · Licensed under Creative Commons: By Attribution 4.0",
         "file": "lounge_elevator.m4a",
     },
+    _bgm_excerpt("calm_piano", "静谧钢琴", "慢速独奏钢琴，适合留白和安静旁白",
+                 ["钢琴", "安静", "舒缓", "留白"], "Calmant", "USUAN1100859"),
+    _bgm_excerpt("soft_daylight", "柔光慢拍", "轻柔舒缓，适合窗光和商品细节",
+                 ["柔光", "慢节奏", "手作", "细节"], "Bathed in the Light", "USUAN1100308"),
+    _bgm_excerpt("cheery_morning", "清晨小店", "钢琴与钟琴轻跳，适合开店和上新",
+                 ["开业", "清晨", "上新", "钟琴"], "Cheery Monday", "USUAN1700065"),
+    _bgm_excerpt("samba_daylight", "日光桑巴", "明快的拉丁律动，适合夏日和街边快拍",
+                 ["桑巴", "拉丁", "夏日", "律动"], "Samba Isobel", "USUAN1700071"),
+    _bgm_excerpt("mellow_vibes", "低调颤音琴", "颤音琴和低音轻轻律动，给产品展示和旁白留空间",
+                 ["颤音琴", "低调", "展示", "旁白"], "Backed Vibes (clean)", "USUAN1100479"),
+    _bgm_excerpt("late_night_lofi", "夜色电子氛围", "慢速合成器与轻打击乐，适合夜间慢镜",
+                 ["电子", "氛围", "夜晚", "松弛"], "Sincerely", "USUAN1900016"),
+    _bgm_excerpt("upbeat_groove", "动感放克快剪", "贝斯和吉他节拍鲜明，适合促销与快速切镜",
+                 ["放克", "快剪", "促销", "节拍"], "Rocket Power", "USUAN1600038"),
+    _bgm_excerpt("playful_strings", "俏皮拨弦", "轻巧的管弦律动，适合趣味开场和小反转",
+                 ["管弦", "拨弦", "俏皮", "小反转"], "Monkeys Spinning Monkeys", "USUAN1400011"),
 ]
 
 

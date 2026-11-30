@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Clapperboard, Film, Layers, Music, Pause, Play, Sparkles, Volume2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { TemplatePreviewDialog } from "../components/TemplatePreview";
 import { Badge, Button, Card, Spinner } from "../components/ui";
@@ -14,7 +14,7 @@ const TEMPLATE_FILTERS = [
   ["", "全部"],
   ["new_launch", "新品"],
   ["promotion", "促销"],
-  ["seasonal", "节日"],
+  ["seasonal", "时令节日"],
   ["visit", "探店"],
   ["opening", "开业"],
   ["mine", "我的模板"],
@@ -35,10 +35,35 @@ export default function Library() {
   const [openTemplate, setOpenTemplate] = useState<FilmTemplate | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const highlightRef = useRef<HTMLSpanElement>(null);
 
   const templatesQ = useQuery({ queryKey: ["templates"], queryFn: api.templates });
   const recipesQ = useQuery({ queryKey: ["recipes"], queryFn: api.recipes, enabled: tab === "recipes" });
   const bgmQ = useQuery({ queryKey: ["bgm"], queryFn: api.bgm, enabled: tab === "bgm" });
+
+  useLayoutEffect(() => {
+    const rail = tabListRef.current;
+    const highlight = highlightRef.current;
+    const active = rail?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+    if (!rail || !highlight || !active) return;
+
+    const positionHighlight = () => {
+      const track = rail.getBoundingClientRect();
+      const button = active.getBoundingClientRect();
+      highlight.style.transform = `translate(${button.left - track.left}px, ${button.top - track.top}px)`;
+      highlight.style.width = `${button.width}px`;
+      highlight.style.height = `${button.height}px`;
+      highlight.style.visibility = "visible";
+    };
+
+    positionHighlight();
+    const observer = new ResizeObserver(positionHighlight);
+    observer.observe(rail);
+    // A count loading in any tab can move the active tab or cause it to wrap.
+    rail.querySelectorAll("button").forEach((button) => observer.observe(button));
+    return () => observer.disconnect();
+  }, [tab]);
 
   useEffect(() => {
     return () => {
@@ -73,16 +98,15 @@ export default function Library() {
     return item.goal === tplFilter;
   });
 
-  const filteredRecipes = (recipesQ.data ?? []).filter((item) => !packFilter || item.pack === packFilter);
+  const filteredRecipes = (recipesQ.data ?? []).filter((item) => !packFilter || (item.packs ?? [item.pack]).includes(packFilter));
 
   return (
     <main className="app-width pb-18">
-      <header className="page-head studio-intro">
-        <h1>素材模板库</h1>
-        <p>随时查阅系统预设的商业风格模板、镜头动作配方与免版税配乐，一键套用到创作台。</p>
-      </header>
+      <h1 className="studio-page-title">素材模板库</h1>
+      <p className="studio-page-description">在这里挑选出片风格，查阅镜头动作，试听背景音乐。</p>
 
-      <div className="library-tabs" role="tablist" aria-label="素材库分类">
+      <div ref={tabListRef} className="studio-tabs" role="tablist" aria-label="素材库分类">
+        <span ref={highlightRef} className="studio-tab-highlight" aria-hidden="true" />
         <button role="tab" aria-selected={tab === "templates"} onClick={() => setTab("templates")}>
           <Layers className="size-4" /> 风格模板
           {templatesQ.data && <span>{templatesQ.data.length}</span>}
@@ -100,9 +124,9 @@ export default function Library() {
       {tab === "templates" && (
         <section className="mt-5" aria-label="风格模板">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1">
+            <div className="studio-filters" role="group" aria-label="筛选模板">
               {TEMPLATE_FILTERS.map(([id, label]) => (
-                <button key={id} className="goal-chip" aria-pressed={tplFilter === id} onClick={() => setTplFilter(id)}>
+                <button key={id} aria-pressed={tplFilter === id} onClick={() => setTplFilter(id)}>
                   {label}
                 </button>
               ))}
@@ -145,20 +169,20 @@ export default function Library() {
       {tab === "recipes" && (
         <section className="mt-5" aria-label="镜头动作库">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1">
+            <div className="studio-filters" role="group" aria-label="筛选镜头动作">
               {PACK_FILTERS.map(([id, label]) => (
-                <button key={id} className="goal-chip" aria-pressed={packFilter === id} onClick={() => setPackFilter(id)}>
+                <button key={id} aria-pressed={packFilter === id} onClick={() => setPackFilter(id)}>
                   {label}
                 </button>
               ))}
             </div>
-            <small className="text-xs text-muted">前半段用「现制工艺」拍食欲，后半段用「真品展示」锁外观换机位</small>
           </div>
+          <p className="mb-4 text-sm text-secondary">生成分镜时会按商品品类、照片和镜头用途自动选用动作。到「导演模式 → 分镜与首帧」可查看每一镜采用的配方。</p>
           {recipesQ.isPending && <p className="studio-message"><Spinner /> 正在加载镜头动作库…</p>}
           {recipesQ.data && (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
               {filteredRecipes.map((r) => (
-                <Card key={r.id} className="p-4">
+                <Card key={r.id} className="studio-surface p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <b className="text-[15px] text-ink">{r.name}</b>
@@ -172,7 +196,11 @@ export default function Library() {
                   </div>
                   <p className="mt-2 text-xs leading-relaxed text-secondary">{r.action}</p>
                   <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
-                    <span className="rounded bg-subtle px-2 py-0.5">{r.pack_label}</span>
+                    <span className="rounded bg-subtle px-2 py-0.5">
+                      {packFilter
+                        ? PACK_FILTERS.find(([id]) => id === packFilter)?.[1]
+                        : PACK_FILTERS.filter(([id]) => (r.packs ?? [r.pack]).includes(id)).map(([, label]) => label).join(" · ")}
+                    </span>
                     <span className="rounded bg-subtle px-2 py-0.5">景别：{r.scale}</span>
                     <span className="rounded bg-subtle px-2 py-0.5">运镜：{r.camera}</span>
                     {r.hook && <span className="rounded bg-accent-soft px-2 py-0.5 text-coffee">适合开场</span>}
@@ -193,7 +221,7 @@ export default function Library() {
               {bgmQ.data.map((track) => {
                 const isPlaying = playingId === track.id;
                 return (
-                  <Card key={track.id} className="flex items-center gap-3.5 p-4">
+                  <Card key={track.id} className="studio-surface flex items-center gap-3.5 p-4">
                     <button
                       type="button"
                       className={isPlaying ? "library-play-btn is-playing" : "library-play-btn"}
