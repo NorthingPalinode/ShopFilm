@@ -16,7 +16,7 @@ from ..config import STORAGE_DIR
 from ..db import get_db
 from ..models import ExportJob, MediaAsset, Project
 from ..services.media import abs_path
-from ..services.ops import get_project, publish_signature, render_signature
+from ..services.ops import asset_url, get_project, publish_signature, render_signature
 from ..services.publish import PLATFORMS
 
 router = APIRouter()
@@ -60,6 +60,29 @@ def _shared_project(db: Session, token: str) -> Project:
     return p
 
 
+@router.get("/api/projects/{pid}/finished-preview")
+def finished_preview(pid: str, db: Session = Depends(get_db)):
+    get_project(db, pid)
+    jobs = db.scalars(select(ExportJob).where(
+        ExportJob.project_id == pid, ExportJob.kind == "preview",
+        ExportJob.status == "succeeded", ExportJob.output_asset_id.is_not(None),
+    ).order_by(ExportJob.created_at.desc()))
+    for job in jobs:
+        asset = db.get(MediaAsset, job.output_asset_id)
+        if not asset or not abs_path(asset).is_file():
+            continue
+        snapshot = job.config_snapshot or {}
+        return {
+            "preview": {"id": job.id, "status": job.status, "url": asset_url(db, job.output_asset_id),
+                        "duration_sec": job.duration_sec, "warnings": job.warnings,
+                        "error": job.error_message, "signature": job.signature},
+            "includes_end_card": bool(snapshot["shop_card"]) if "shop_card" in snapshot else None,
+            "shots": [{"id": shot["id"], "duration": shot["duration"], "video_task": shot.get("video_task")}
+                      for shot in snapshot.get("shots", []) if "id" in shot and "duration" in shot],
+        }
+    return None
+
+
 @router.post("/api/projects/{pid}/share")
 def make_link(pid: str, request: Request, db: Session = Depends(get_db)):
     p = get_project(db, pid)
@@ -70,11 +93,16 @@ def make_link(pid: str, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(409, "作品已变更，请先更新发布文案")
     host = lan_ip()
     if not host:
-        raise HTTPException(503, "未找到局域网地址，请将电脑连接到局域网")
+        raise HTTPException(503, "电脑还没有可用的同网地址。请让电脑和手机连上同一个 Wi-Fi，再试一次。")
+    port = request.scope["server"][1]
+    try:
+        with socket.create_connection((host, port), timeout=0.35):
+            pass
+    except OSError:
+        raise HTTPException(503, "当前小店导演只能在这台电脑上打开。可以先下载成片，再发送到手机。") from None
     if not p.share_token:
         p.share_token = secrets.token_urlsafe(24)
         db.commit()
-    port = request.scope["server"][1]
     return {"url": f"http://{host}:{port}/s/{p.share_token}"}
 
 

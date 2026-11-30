@@ -1,40 +1,92 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Clapperboard, Mic, Monitor, Pause, Play, Sparkles, type LucideIcon } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import { useProjectAction } from "../lib/hooks";
 import { timeRange } from "../lib/production";
 import type { ModelProfile, ProjectSettings, ProjectState } from "../lib/types";
 import { ModelSettingsModal } from "./ModelSettingsModal";
 import { errMsg, inputCls, Spinner, toast } from "./ui";
+import "./ProductionControls.css";
+
+const MENU_GUTTER = 16;
+const MENU_GAP = 8;
 
 export function ChoiceMenu({ title, label, icon: Icon, model, children }: { title: string; label?: string; icon: LucideIcon; model?: boolean; children: (close: () => void) => ReactNode }) {
   const ref = useRef<HTMLDetailsElement>(null);
-  const close = () => {
+  const triggerRef = useRef<HTMLElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+
+  const closeAndFocus = () => {
+    triggerRef.current?.focus({ preventScroll: true });
     if (ref.current) ref.current.open = false;
   };
+
+  useLayoutEffect(() => {
+    const details = ref.current;
+    const menu = menuRef.current;
+    if (!open || !details || !menu) return;
+
+    const desktop = window.matchMedia("(min-width: 768px)");
+    const positionMenu = () => {
+      if (!details.open || !desktop.matches) return;
+      const { left, top, bottom } = details.getBoundingClientRect();
+      const { clientWidth, clientHeight } = document.documentElement;
+      if (bottom <= 0 || top >= clientHeight) {
+        details.open = false;
+        return;
+      }
+
+      const above = top - MENU_GAP - MENU_GUTTER;
+      const below = clientHeight - bottom - MENU_GAP - MENU_GUTTER;
+      const height = Math.min(menu.scrollHeight + menu.offsetHeight - menu.clientHeight, clientHeight * 0.51);
+      const opensUp = below < height && above > below;
+      const menuLeft = Math.max(MENU_GUTTER, Math.min(left, clientWidth - menu.offsetWidth - MENU_GUTTER));
+      menu.dataset.side = opensUp ? "top" : "bottom";
+      menu.style.setProperty("--menu-room", `${Math.max(0, opensUp ? above : below)}px`);
+      menu.style.setProperty("--menu-shift", `${menuLeft - left}px`);
+    };
+
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !details.contains(event.target)) details.open = false;
+    };
+
+    positionMenu();
+    const observer = new ResizeObserver(positionMenu);
+    observer.observe(details);
+    observer.observe(menu);
+    document.addEventListener("pointerdown", dismissOutside, true);
+    window.addEventListener("resize", positionMenu);
+    window.addEventListener("scroll", positionMenu, { passive: true });
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("pointerdown", dismissOutside, true);
+      window.removeEventListener("resize", positionMenu);
+      window.removeEventListener("scroll", positionMenu);
+    };
+  }, [open]);
+
   return (
     <details
       className="control-menu"
       ref={ref}
-      onToggle={(e) => {
-        const menu = e.currentTarget.querySelector<HTMLElement>(".control-options");
-        if (!e.currentTarget.open || !menu) return;
-        menu.style.removeProperty("--menu-shift");
-        if (window.innerWidth >= 768) {
-          const overflow = menu.getBoundingClientRect().right - (window.innerWidth - 16);
-          if (overflow > 0) menu.style.setProperty("--menu-shift", `${-overflow}px`);
-        }
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+      onBlur={(e) => {
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
       }}
-      onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) close(); }}
-      onKeyDown={(e) => { if (e.key === "Escape") { close(); ref.current?.querySelector("summary")?.focus(); } }}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || e.defaultPrevented || !e.currentTarget.open) return;
+        e.preventDefault();
+        closeAndFocus();
+      }}
     >
-      <summary className="control-chip" aria-label={label ? `${label}：${title}` : undefined}>
+      <summary ref={triggerRef} className="control-chip" aria-label={label ? `${label}：${title}` : undefined}>
         <Icon className={`size-4 ${model ? "text-model-star" : "text-secondary"}`} />
         <span className="min-w-0 grow">{title}</span>
-        <ChevronDown className="size-4 text-muted" />
+        <ChevronDown aria-hidden="true" className="control-chevron size-4 text-muted" />
       </summary>
-      <div className="control-options">{children(close)}</div>
+      <div ref={menuRef} className="control-options">{children(closeAndFocus)}</div>
     </details>
   );
 }
@@ -81,21 +133,22 @@ export function VideoMenu({ current, choose, openSettings, lastFrame }: {
     if (!models.has(choice.profileId) || choice.preferred) models.set(choice.profileId, choice);
   }
   const resolutions = choices.filter((choice) => choice.profileId === current?.profileId);
+  const modelLabel = (choice: VideoChoice) => [choice.name, choice.resolution.toUpperCase()].filter(Boolean).join(" · ");
 
   return (
     <>
-      <ChoiceMenu title={current?.name ?? "选择视频模型"} label="视频模型" icon={Sparkles} model>
+      <ChoiceMenu title={current ? current.name || modelLabel(current) : "选择视频模型"} label="视频模型" icon={Sparkles} model>
         {(close) => <>
           <p className="menu-label">视频模型</p>
-          {[...models.values()].map((option) => (
-            <button key={option.profileId} type="button" className="menu-option" aria-pressed={current?.profileId === option.profileId} disabled={!option.available} onClick={() => {
-              const matching = choices.find((item) => item.profileId === option.profileId && item.resolution === current?.resolution);
-              choose(matching ?? option);
+          {[...models.values()].map((option) => {
+            const matching = choices.find((item) => item.profileId === option.profileId && item.resolution === current?.resolution) ?? option;
+            return <button key={option.profileId} type="button" className="menu-option" aria-pressed={current?.profileId === option.profileId} disabled={!option.available} onClick={() => {
+              choose(matching);
               close();
             }}>
-              <span className="min-w-0"><b>{option.name}</b>{!option.available && <small>未配置</small>}</span>
-            </button>
-          ))}
+              <span className="min-w-0"><b>{modelLabel(matching)}</b>{!option.available && <small>未配置</small>}</span>
+            </button>;
+          })}
           <button type="button" className="menu-footer" onClick={() => { close(); openSettings(); }}>全部模型设置</button>
         </>}
       </ChoiceMenu>
@@ -169,7 +222,7 @@ export function VoiceMenu({ voice, choose, options }: {
   });
   const name = state.data?.voices.find((item) => item.key === (voice ?? state.data?.current.key))?.name.split(" · ").at(-1);
   return (
-    <ChoiceMenu title={options ? `${name ?? "配音"} · ${rate < 0 ? "慢速" : rate > 0 ? "较快" : "正常语速"}` : `配音 · ${name ?? (state.data?.current.profile_id === "preset_mock_tts" ? "MOCK" : "默认")}`} icon={Mic}>
+    <ChoiceMenu title={options ? `${name ?? "配音"} · ${rate < 0 ? "慢速" : rate > 0 ? "较快" : "正常语速"}` : `配音 · ${name ?? (import.meta.env.DEV && state.data?.current.profile_id === "preset_mock_tts" ? "MOCK" : "默认")}`} icon={Mic}>
       {(close) => (
         <>
           <p className="menu-label">配音音色</p>
@@ -235,12 +288,15 @@ export function ProfileMenu({ slot }: { slot: "llm" | "image" }) {
     },
     onError: (error) => toast(errMsg(error)),
   });
-  const label = (p: ModelProfile, size?: string) => slot === "llm" ? p.label : `${imageName(p)} · ${p.is_mock ? "1080P · MOCK" : IMAGE_SIZES.find(([key]) => key === (size ?? p.extra.size))?.[1] ?? p.extra.size ?? "2K"}`;
+  const label = (p: ModelProfile, size?: string) => {
+    if (p.is_mock && !import.meta.env.DEV) return slot === "llm" ? "选择创意模型" : "选择首帧模型";
+    return slot === "llm" ? p.label : `${imageName(p)} · ${p.is_mock ? "1080P · MOCK" : IMAGE_SIZES.find(([key]) => key === (size ?? p.extra.size))?.[1] ?? p.extra.size ?? "2K"}`;
+  };
   return <>
     <ChoiceMenu title={profile ? label(profile) : "选择模型"} icon={Sparkles} model>
       {(close) => <>
         <p className="menu-label">{slot === "llm" ? "文本与识图模型" : "首帧模型 · 分辨率"}</p>
-        {query.data?.slots[slot].flatMap((item) => (slot === "image" && !item.is_mock ? IMAGE_SIZES.map(([size]) => size) : [undefined]).map((size) => (
+        {query.data?.slots[slot].filter((item) => import.meta.env.DEV || !item.is_mock).flatMap((item) => (slot === "image" && !item.is_mock ? IMAGE_SIZES.map(([size]) => size) : [undefined]).map((size) => (
           <button key={`${item.id}:${size}`} className="menu-option" aria-pressed={item.id === profile?.id && (!size || size === profile.extra.size)} disabled={!item.has_api_key && !item.is_mock} onClick={() => { update.mutate({ id: item.id, size }); close(); }}>
             <span><b>{label(item, size)}</b><small>{item.description}</small></span>
           </button>

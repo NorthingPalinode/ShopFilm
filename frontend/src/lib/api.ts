@@ -1,6 +1,7 @@
 import type {
   ArchiveSummary,
   Bgm,
+  Brief,
   ChecklistItem,
   Job,
   ModelRegistryState,
@@ -10,6 +11,7 @@ import type {
   ProjectSummary,
   ProductionEstimate,
   FilmTemplate,
+  FinishedPreview,
   ShotRecipeItem,
   ShopProfile,
   ProviderInfo,
@@ -17,10 +19,13 @@ import type {
   Task,
 } from "./types";
 
-async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
+type ProductDetails = Pick<Brief, "name" | "category" | "price_text" | "promo_text" | "shop_name" | "selling_points" | "ingredients" | "visual_features">;
+
+async function req<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const isForm = body instanceof FormData;
   const res = await fetch(url, {
     method,
+    signal,
     headers: body === undefined || isForm ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
   });
@@ -114,6 +119,14 @@ export const api = {
   deleteImage: (id: string, aid: string) => req<ProjectState>("DELETE", `${P(id)}/assets/${aid}`),
   analyze: (id: string, raw_prompt?: string) => req<ProjectState>("POST", `${P(id)}/analyze`, { raw_prompt }),
   putBrief: (id: string, body: Record<string, unknown>) => req<ProjectState>("PUT", `${P(id)}/product-brief`, body),
+  analyzeQuick: (files: File[], rawPrompt: string, signal: AbortSignal) => {
+    const form = new FormData();
+    files.forEach((file) => form.append("files", file));
+    form.append("raw_prompt", rawPrompt);
+    return req<ProductDetails>("POST", "/api/quick/analyze", form, signal);
+  },
+  putQuickBrief: (id: string, body: Partial<ProductDetails> & { raw_prompt: string; lock: boolean }) =>
+    req<{ ok: boolean }>("PUT", `/api/quick/projects/${id}/product-brief`, body),
 
   genConcepts: (id: string, refine = "") => req<ProjectState>("POST", `${P(id)}/concepts/generate`, { refine }),
   selectConcept: (id: string, cid: string) => req<ProjectState>("POST", `${P(id)}/concepts/${cid}/select`),
@@ -141,6 +154,7 @@ export const api = {
   task: (tid: string) => req<Task>("GET", `/api/tasks/${tid}`),
 
   preview: (id: string) => req<{ job_id: string }>("POST", `${P(id)}/preview`),
+  finishedPreview: (id: string) => req<FinishedPreview | null>("GET", `${P(id)}/finished-preview`),
   publishPack: (id: string) => req<ProjectState>("POST", `${P(id)}/publish-pack`),
   shareFilm: (id: string) => req<{ url: string }>("POST", `${P(id)}/share`),
   saveTemplate: (id: string) => req<FilmTemplate>("POST", `${P(id)}/template`),

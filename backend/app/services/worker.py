@@ -11,7 +11,9 @@ import logging
 import random
 import time
 from pathlib import Path
+from threading import Lock
 
+import httpx
 from sqlalchemy import select
 
 from ..config import STORAGE_DIR, settings
@@ -23,10 +25,24 @@ from .media import abs_path, register_asset, short_hash
 from .overlay import ensure_overlay, overlay_has_content
 from .providers import get_image_provider, get_tts_provider, get_video_provider
 from .providers.tts import ScriptClip, TTSProvider, synth_script
+from .providers.video import PollResult, VideoSubmissionRejected
 from .critic import critique_keyframes
 from .render import FPS, Segment, render
 
 log = logging.getLogger("shopfilm.worker")
+MAX_POLL_ERRORS = 10
+SUBMISSION_UNCERTAIN = "视频提交结果不明，可能已扣费。请先到模型平台人工确认该任务，再决定是否发起新一轮重拍。"
+
+
+class VideoSubmissionUncertain(RuntimeError):
+    pass
+
+
+def _latest_video(db, shot_id: str, before_version: int | None = None) -> GenerationTask | None:
+    query = select(GenerationTask).where(GenerationTask.shot_id == shot_id, GenerationTask.task_kind == "video")
+    if before_version is not None:
+        query = query.where(GenerationTask.version_no < before_version)
+    return db.scalar(query.order_by(GenerationTask.version_no.desc(), GenerationTask.created_at.desc()).limit(1))
 
 
 def keyframe_hash(shot: Shot, style: dict) -> str:
@@ -74,6 +90,7 @@ class Worker:
     def __init__(self):
         self.loop: asyncio.AbstractEventLoop | None = None
         self._running: set[str] = set()
+        self._running_lock = Lock()
         self._bg: set[asyncio.Task] = set()
         self.video_sem = asyncio.Semaphore(settings.video_concurrency)
         self.image_sem = asyncio.Semaphore(settings.image_concurrency)
@@ -98,12 +115,41 @@ class Worker:
             asyncio.run_coroutine_threadsafe(coro, self.loop)
 
     def submit_task(self, task_id: str):
-        if task_id not in self._running:
-            self.spawn(self._run_task(task_id))
+        self._submit(task_id, self._run_task)
 
     def submit_job(self, job_id: str):
-        if job_id not in self._running:
-            self.spawn(self._run_job(job_id))
+        self._submit(job_id, self._run_job)
+
+    def _submit(self, job_id, run):
+        with self._running_lock:
+            if job_id in self._running:
+                return
+            self._running.add(job_id)
+        coro = run(job_id)
+        try:
+            self.spawn(coro)
+        except Exception:
+            coro.close()
+            with self._running_lock:
+                self._running.discard(job_id)
+            raise
+
+    def resume_video(self, db, shot_id: str) -> GenerationTask | None:
+        t = _latest_video(db, shot_id)
+        if not t:
+            return None
+        if t.status in ("pending", "running"):
+            return t
+        if t.status != "failed":
+            return None
+        if (t.params or {}).get("submission_needs_confirmation"):
+            raise VideoSubmissionUncertain(SUBMISSION_UNCERTAIN)
+        if not t.external_task_id:
+            return None
+        t.status, t.error_message, t.finished_at = "pending", "", None
+        db.commit()
+        self.submit_task(t.id)
+        return t
 
     def recover(self):
         with session_scope() as db:
@@ -113,7 +159,19 @@ class Worker:
             for p in projects:
                 if p.autopilot and p.autopilot.get("running"):
                     p.autopilot = {**p.autopilot, "running": False, "error": "服务重启，一键导演已中断，可重新开始"}
-            task_ids, job_ids = [t.id for t in tasks], [j.id for j in jobs]
+            task_ids = []
+            for t in tasks:
+                if t.task_kind == "video" and t.status == "running" and not t.external_task_id:
+                    t.params = {**(t.params or {}), "submission_needs_confirmation": True}
+                    t.status, t.error_message, t.finished_at = "failed", SUBMISSION_UNCERTAIN, now()
+                    log.warning("video task %s needs submission confirmation after restart", t.id)
+                else:
+                    task_ids.append(t.id)
+            for t in db.scalars(select(GenerationTask).where(
+                GenerationTask.task_kind == "video", GenerationTask.params["qc_status"].as_string() == "running",
+            )):
+                t.params = {**t.params, "qc_status": "skipped"}
+            job_ids = [j.id for j in jobs]
         for tid in task_ids:
             log.info("recover task %s", tid)
             self.submit_task(tid)
@@ -122,10 +180,12 @@ class Worker:
 
     # ------------------------------------------------------------ tasks
     async def _run_task(self, task_id: str):
-        self._running.add(task_id)
         try:
             with session_scope() as db:
-                kind = db.get(GenerationTask, task_id).task_kind
+                t = db.get(GenerationTask, task_id)
+                if not t or t.status not in ("pending", "running"):
+                    return
+                kind = t.task_kind
             if kind == "keyframe":
                 async with self.image_sem:
                     await self._keyframe(task_id)
@@ -137,15 +197,31 @@ class Worker:
             with session_scope() as db:
                 t = db.get(GenerationTask, task_id)
                 if t:
-                    t.status, t.error_message, t.finished_at = "failed", str(e)[:1000], now()
+                    message = str(e)[:1000]
+                    if t.task_kind == "video" and not t.external_task_id and (
+                        isinstance(e, VideoSubmissionUncertain) or (
+                            t.status == "running"
+                            and not isinstance(e, (VideoSubmissionRejected, httpx.ConnectError, httpx.ConnectTimeout))
+                        )
+                    ):
+                        t.params = {**(t.params or {}), "submission_needs_confirmation": True}
+                        message = SUBMISSION_UNCERTAIN
+                    t.status, t.error_message, t.finished_at = "failed", message, now()
         finally:
-            self._running.discard(task_id)
+            with self._running_lock:
+                self._running.discard(task_id)
 
     async def _keyframe(self, task_id: str):
+        from . import critic as frame_qa
+
         provider = get_image_provider()
         with session_scope() as db:
             t = db.get(GenerationTask, task_id)
             shot = db.get(Shot, t.shot_id)
+            concept_id = shot.concept_id
+            shot_id = shot.id
+            order_index = shot.order_index
+            ref_ids = set(t.input_ref_asset_ids or [])
             concept = db.get(CreativeBrief, shot.concept_id)
             style = concept.style_bible or {}
             refs = [abs_path(db.get(MediaAsset, a)) for a in (t.input_ref_asset_ids or [])]
@@ -155,71 +231,157 @@ class Worker:
                 "title": shot.title, "description": shot.visual_description_zh,
             }
             prompt = t.prompt_used
-            t.status, t.started_at, t.provider, t.model_name = "running", now(), provider.name, provider.model
+            t.status, t.started_at, t.provider, t.model_name = "running", t.started_at or now(), provider.name, provider.model
             n = max(1, int((t.params or {}).get("candidates", settings.keyframe_candidates)))
             outs = [STORAGE_DIR / "keyframes" / f"{shot.id}_v{t.version_no}_c{k}.png" for k in range(n)]
+            retry_path = STORAGE_DIR / "keyframes" / f"{shot.id}_v{t.version_no}_angle.png"
+            retry_angle = (t.params or {}).get("variety_retry_angle", "")
             source_hash = keyframe_hash(shot, style)
             shot_snapshot = Shot(title=shot.title, recipe=shot.recipe, visual_description_zh=shot.visual_description_zh)
             proj = db.get(Project, t.project_id)
             anchors = (proj.brief.visual_features or "") if proj and proj.brief else ""
-        # best-of-N: candidates in parallel, then the vision critic picks one against the product photo
+        # A recovered task can reuse fully written candidates from before the restart.
+        pending = [(k, o) for k, o in enumerate(outs) if not frame_qa.readable_keyframe(o)]
         results = await asyncio.gather(
-            *[provider.generate(prompt, refs, o, {**ctx, "variant": k}) for k, o in enumerate(outs)],
+            *[provider.generate(prompt, refs, o, {**ctx, "variant": k}) for k, o in pending],
             return_exceptions=True,
         )
-        ok = [o for o, r in zip(outs, results) if not isinstance(r, Exception) and o.exists()]
+        errors = {o: r for (_, o), r in zip(pending, results) if isinstance(r, Exception)}
+        ok = [o for o in outs if o not in errors and frame_qa.readable_keyframe(o)]
         if not ok:
-            raise next(r for r in results if isinstance(r, Exception))
+            raise next(iter(errors.values()), RuntimeError("生图模型未返回可用图片"))
         critic = None
-        if len(ok) > 1 or refs:
+        if not provider.is_mock or len(ok) > 1 or refs:
             critic = await critique_keyframes(refs[0] if refs else None, ok, shot_snapshot, anchors)
         best = critic["best"] if critic else 0
-        with session_scope() as db:
-            t = db.get(GenerationTask, task_id)
-            shot = db.get(Shot, t.shot_id)
-            assets = [register_asset(db, t.project_id, "keyframe", o, provider.name, provider.is_mock) for o in ok]
-            t.params = {**(t.params or {}), "candidates": [a.id for a in assets], "critic": critic}
-            t.status, t.result_asset_id, t.finished_at = "succeeded", assets[best].id, now()
-            shot.keyframe_asset_id = assets[best].id
-            shot.keyframe_source_hash = source_hash
-            shot.keyframe_approved = False
-            if critic:
-                sc = next((x for x in critic["scores"] if x["index"] == best), None)
-                journal.log(db, t.project_id, 3, "critic",
-                            f"镜头 {shot.order_index + 1} 首帧 {len(assets)} 选 1：AI 质检 {sc['total'] if sc else '—'} 分"
-                            f"{'' if critic['passed'] else '（建议修改）'}——{critic['summary'][:70]}",
-                            f"/media/{assets[best].local_path}")
+        async with frame_qa.selection_lock(concept_id):
+            with session_scope() as db:
+                other_shots = db.scalars(select(Shot).where(Shot.concept_id == concept_id, Shot.id != shot_id)).all()
+                selected = {}
+                for other in other_shots:
+                    if other.keyframe_asset_id:
+                        path = abs_path(db.get(MediaAsset, other.keyframe_asset_id))
+                        if path is not None:
+                            selected[path] = other.ref_asset_id
+                same_reference = {path for path, ref_id in selected.items() if ref_id in ref_ids}
+                neighbors = [r for s in other_shots if abs(s.order_index - order_index) == 1
+                             and (r := shot_recipes.get(s.recipe)) is not None]
+
+            duplicates = set()
+            retry_selected = False
+            if not provider.is_mock:
+                duplicates = frame_qa.duplicate_keyframes(ok, list(selected), same_reference)
+                chosen = frame_qa.distinct_choice(len(ok), critic, duplicates)
+                if chosen is None and not retry_angle:
+                    retry_angle = shot_recipes.alternate_angle(shot_recipes.get(shot_snapshot.recipe), neighbors)
+                    with session_scope() as db:
+                        t = db.get(GenerationTask, task_id)
+                        t.params = {**(t.params or {}), "variety_retry_angle": retry_angle}
+                    alternate = (
+                        f"本次重绘的机位必须是「{retry_angle}」。以此覆盖原机位及前后景布局，保持同一景别、"
+                        "主体、商品外观、动作瞬间和留白需求。\n" + prompt
+                    )
+                    try:
+                        await provider.generate(alternate, refs, retry_path, {**ctx, "variant": n})
+                    except Exception:
+                        log.warning("keyframe angle retry failed for task %s", task_id)
+                if retry_angle and frame_qa.readable_keyframe(retry_path):
+                    retry_index = len(ok)
+                    ok.append(retry_path)
+                    if frame_qa.duplicate_keyframes([retry_path], list(selected), same_reference):
+                        duplicates.add(retry_index)
+                    if chosen is None:
+                        retry = await critique_keyframes(refs[0] if refs else None, [retry_path], shot_snapshot,
+                                                         anchors, angle=retry_angle)
+                        if retry_index not in duplicates and (retry is None or retry["passed"]):
+                            chosen = retry_index
+                            retry_selected = True
+                        if retry:
+                            scores = [{**score, "index": retry_index} for score in retry["scores"]]
+                            critic = {**(critic or retry), "best": critic["best"] if critic else retry_index,
+                                      "scores": [*(critic["scores"] if critic else []), *scores]}
+                if chosen is None:
+                    chosen = min(range(len(ok)), key=lambda i: (i in duplicates, i != best))
+                best = chosen
+                critic = frame_qa.selection_report(critic, best, duplicates, retry_selected=retry_selected)
+
+            with session_scope() as db:
+                t = db.get(GenerationTask, task_id)
+                shot = db.get(Shot, t.shot_id)
+                assets = [register_asset(db, t.project_id, "keyframe", o, provider.name, provider.is_mock) for o in ok]
+                t.params = {**(t.params or {}), "candidates": [a.id for a in assets], "critic": critic,
+                            "similar_candidates": sorted(duplicates)}
+                if retry_angle and ok[best] == retry_path:
+                    t.params = {**t.params, "selected_camera_angle": retry_angle}
+                t.status, t.result_asset_id, t.finished_at = "succeeded", assets[best].id, now()
+                shot.keyframe_asset_id = assets[best].id
+                shot.keyframe_source_hash = source_hash
+                shot.keyframe_approved = False
+                if critic:
+                    sc = next((x for x in critic["scores"] if x["index"] == best), None)
+                    journal.log(db, t.project_id, 3, "critic",
+                                f"镜头 {shot.order_index + 1} 首帧 {len(assets)} 选 1：AI 质检 {sc['total'] if sc else '—'} 分"
+                                f"{'' if critic['passed'] else '（建议修改）'}——{critic['summary'][:70]}",
+                                f"/media/{assets[best].local_path}")
 
     async def _video(self, task_id: str):
         with session_scope() as db:
             t = db.get(GenerationTask, task_id)
+            if t.status == "pending" and not t.external_task_id and not t.user_feedback_zh:
+                # Autopilot uses the same enqueue path for a fresh shot and a previously failed one.
+                prior = _latest_video(db, t.shot_id, before_version=t.version_no)
+                if prior and prior.status == "failed":
+                    if (prior.params or {}).get("submission_needs_confirmation"):
+                        raise VideoSubmissionUncertain(SUBMISSION_UNCERTAIN)
+                    if prior.external_task_id:
+                        t.external_task_id, t.params, t.seed = prior.external_task_id, prior.params, prior.seed
+                        t.provider, t.model_name, t.prompt_used = prior.provider, prior.model_name, prior.prompt_used
+                        t.input_keyframe_asset_id = prior.input_keyframe_asset_id
+                        t.input_ref_asset_ids = prior.input_ref_asset_ids
+                        t.user_feedback_zh, t.change_summary_zh = prior.user_feedback_zh, prior.change_summary_zh
+                        db.commit()
             params = t.params or {}
             provider = get_video_provider(params.get("profile_id"), params.get("resolution"))
-            first = abs_path(db.get(MediaAsset, t.input_keyframe_asset_id))
-            last_id = (t.params or {}).get("last_frame_asset_id")
-            last = abs_path(db.get(MediaAsset, last_id)) if last_id else None
             ext_id = t.external_task_id
-            gen_dur = (t.params or {}).get("gen_duration", 5)
+            if ext_id and ((t.provider and t.provider != provider.name) or (t.model_name and t.model_name != provider.model)):
+                raise RuntimeError("原视频模型配置已变更，请恢复原配置后重试查询。")
+            first = last = None
+            if not ext_id:
+                first_id, last_id = t.input_keyframe_asset_id, params.get("last_frame_asset_id")
+                first = abs_path(db.get(MediaAsset, first_id)) if first_id else None
+                if not first or not first.exists():
+                    raise RuntimeError("首帧图不存在，请先生成首帧")
+                last = abs_path(db.get(MediaAsset, last_id)) if last_id else None
+            gen_dur = params.get("gen_duration", 5)
             if t.status != "running":
                 t.status, t.started_at = "running", now()
             t.provider, t.model_name = provider.name, provider.model
             prompt, seed = t.prompt_used, t.seed
-        if not first or not first.exists():
-            raise RuntimeError("首帧图不存在，请先生成首帧")
         if not ext_id:
             ext_id = await provider.submit(prompt, first, last, gen_dur, seed, generate_audio=bool(params.get("audio_requested")))
+            if not ext_id:
+                raise VideoSubmissionUncertain(SUBMISSION_UNCERTAIN)
             with session_scope() as db:
                 db.get(GenerationTask, task_id).external_task_id = ext_id
         interval = 1.0 if provider.is_mock else settings.video_poll_interval_sec
-        deadline = time.time() + settings.video_timeout_sec
+        deadline = time.monotonic() + settings.video_timeout_sec
+        poll_errors = 0
         while True:
-            res = await provider.poll(ext_id)
+            try:
+                res = await provider.poll(ext_id)
+            except (httpx.TransportError, TimeoutError) as exc:
+                res = PollResult("running", error=f"轮询网络异常：{type(exc).__name__}")
             if res.status == "succeeded":
+                if not res.result_url or not res.result_url.strip():
+                    raise RuntimeError("视频任务已生成，但模型平台未返回可下载的视频地址。")
                 break
             if res.status == "failed":
                 raise RuntimeError(res.error or "视频生成失败")
-            if time.time() > deadline:
-                raise RuntimeError("视频生成超时")
+            poll_errors = poll_errors + 1 if res.error else 0
+            if poll_errors >= MAX_POLL_ERRORS:
+                raise RuntimeError(f"连续 {poll_errors} 次无法查询视频状态：{res.error}。可重试查询原任务。")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("等待视频生成超时，可重试查询原任务。")
             await asyncio.sleep(interval)
         with session_scope() as db:
             t = db.get(GenerationTask, task_id)
@@ -298,10 +460,9 @@ class Worker:
             save_voice(db, shots, texts, clips, provider)
 
     async def _run_job(self, job_id: str):
-        from .ops import render_signature
-
-        self._running.add(job_id)
         try:
+            from .ops import render_signature
+
             async with self.render_sem:
                 with session_scope() as db:
                     job = db.get(ExportJob, job_id)
@@ -365,7 +526,8 @@ class Worker:
                 if job:
                     job.status, job.error_message, job.finished_at = "failed", str(e)[:1500], now()
         finally:
-            self._running.discard(job_id)
+            with self._running_lock:
+                self._running.discard(job_id)
 
 
 def active_video_asset(db, shot: Shot) -> MediaAsset | None:

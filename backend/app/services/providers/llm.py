@@ -1,6 +1,7 @@
 """OpenAI-compatible chat completions (SiliconFlow / Ark / Custom) with JSON retry & full archiving."""
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import TypeVar
 
@@ -19,6 +20,21 @@ def _auth_headers(profile: ModelProfile) -> dict:
     if not key:
         raise RuntimeError(f"模型「{profile.label}」未配置 API Key，请在右上角「模型配置」中补充或切换模型")
     return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+
+
+async def _post_chat(client: httpx.AsyncClient, url: str, headers: dict, body: dict) -> httpx.Response:
+    for delay in (1, 2, None):
+        try:
+            response = await client.post(url, headers=headers, json=body)
+        except httpx.TransportError:
+            if delay is None:
+                raise
+        else:
+            status = response.status_code
+            if delay is None or (status != 429 and not 500 <= status < 600):
+                return response
+        await asyncio.sleep(delay)
+    raise AssertionError("request attempts exhausted")
 
 
 async def llm_chat(
@@ -55,14 +71,15 @@ async def llm_chat(
     # storyboard, i.e. ~100s of waiting). Rules are enforced in code anyway. Opt out with extra.thinking=true.
     if "volces.com" in base and not (p.extra or {}).get("thinking"):
         body["thinking"] = {"type": "disabled"}
+    url, headers = f"{base}/chat/completions", _auth_headers(p)
     async with httpx.AsyncClient(timeout=180) as client:
-        r = await client.post(f"{base}/chat/completions", headers=_auth_headers(p), json=body)
+        r = await _post_chat(client, url, headers, body)
         if r.status_code == 400 and "thinking" in r.text:
             body.pop("thinking", None)
-            r = await client.post(f"{base}/chat/completions", headers=_auth_headers(p), json=body)
+            r = await _post_chat(client, url, headers, body)
         if r.status_code == 400 and "response_format" in r.text:
             body.pop("response_format", None)
-            r = await client.post(f"{base}/chat/completions", headers=_auth_headers(p), json=body)
+            r = await _post_chat(client, url, headers, body)
         if r.status_code >= 400:
             raise RuntimeError(f"{p.provider_label} ({model}) 调用失败 {r.status_code}: {r.text[:400]}")
         msg = r.json()["choices"][0]["message"]

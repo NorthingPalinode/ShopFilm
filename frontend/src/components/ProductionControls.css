@@ -1,0 +1,29 @@
+.control-menu[open] > .control-chip {
+  background: var(--color-subtle);
+}
+
+.control-menu[open] > .control-chip > .control-chevron {
+  transform: rotate(180deg);
+}
+
+.control-menu > .control-options {
+  overscroll-behavior: contain;
+}
+
+@media (min-width: 768px) {
+  .control-menu > .control-options {
+    max-height: min(51dvh, var(--menu-room, 51dvh));
+  }
+
+  .control-menu > .control-options[data-side="top"] {
+    top: auto;
+    bottom: calc(100% + 8px);
+  }
+}
+
+@media (max-width: 767px) {
+  .control-menu > .control-options {
+    bottom: max(10px, env(safe-area-inset-bottom));
+    max-height: 51dvh;
+  }
+}

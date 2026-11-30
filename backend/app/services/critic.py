@@ -6,9 +6,12 @@ Scores are shown to the merchant; a failing best candidate yields a one-click "f
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
+from weakref import WeakValueDictionary
 
+from PIL import Image
 from pydantic import BaseModel, Field
 
 from . import shot_recipes
@@ -17,6 +20,96 @@ from .providers.llm import llm_json
 
 log = logging.getLogger("shopfilm.critic")
 PASS_PRODUCT, PASS_TEXT, PASS_INTENT = 7, 6, 5
+_selection_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def selection_lock(concept_id: str) -> asyncio.Lock:
+    # Image generation can run in parallel. Compare and publish one chosen frame at a time.
+    return _selection_locks.setdefault(concept_id, asyncio.Lock())
+
+
+def _fingerprint(path: Path) -> tuple[int, bytes] | None:
+    try:
+        with Image.open(path) as image:
+            sample = image.convert("RGB").resize((9, 9), Image.Resampling.LANCZOS)
+    except OSError:
+        return None
+    gray = sample.convert("L").tobytes()
+    bits = 0
+    for y in range(8):
+        for x in range(8):
+            index = 9 * y + x
+            bits = (bits << 2) | (int(gray[index] > gray[index + 1]) << 1) | int(gray[index] > gray[index + 9])
+    return bits, sample.tobytes()
+
+
+def duplicate_keyframes(candidates: list[Path], selected: list[Path], same_reference: set[Path] | None = None) -> set[int]:
+    """Flag close framing using horizontal/vertical dHash and coarse RGB similarity."""
+    previous = [(value, path in same_reference if same_reference else False)
+                for path in selected if (value := _fingerprint(path)) is not None]
+    duplicates = set()
+    for index, candidate in enumerate(candidates):
+        value = _fingerprint(candidate) if previous else None
+        if value is None:
+            continue
+        bits, rgb = value
+        for (other_bits, other_rgb), shared_photo in previous:
+            hamming = (bits ^ other_bits).bit_count()
+            distance = sum(abs(a - b) for a, b in zip(rgb, other_rgb)) / len(rgb)
+            # Product edits can move the same cup and props slightly while keeping the same framing.
+            if ((hamming <= 22 and distance <= 24) or (hamming <= 35 and distance <= 12)
+                    or (shared_photo and hamming <= 52 and distance <= 44)):
+                duplicates.add(index)
+                break
+    return duplicates
+
+
+def readable_keyframe(path: Path) -> bool:
+    try:
+        with Image.open(path) as image:
+            image.verify()
+    except (OSError, SyntaxError):
+        return False
+    return True
+
+
+def passes(score: dict) -> bool:
+    return (score["product_fidelity"] >= PASS_PRODUCT and score["text_artifacts"] >= PASS_TEXT
+            and score["intent_match"] >= PASS_INTENT)
+
+
+def distinct_choice(count: int, report: dict | None, duplicates: set[int]) -> int | None:
+    clean = [i for i in range(count) if i not in duplicates]
+    if not report:
+        return next(iter(clean), None)
+    eligible = [score for score in report["scores"] if score["index"] in clean and passes(score)]
+    if any(score["index"] == report["best"] for score in eligible):
+        return report["best"]
+    return max(eligible, key=lambda score: score["total"])["index"] if eligible else None
+
+
+def selection_report(report: dict | None, best: int, duplicates: set[int], *, retry_selected: bool = False) -> dict | None:
+    if report is None:
+        if best not in duplicates:
+            return None
+        report = {"best": best, "scores": [], "has_ref": False}
+    elif best == report["best"] and best not in duplicates and not retry_selected:
+        return report
+    score = next((s for s in report["scores"] if s["index"] == best), None)
+    passed = bool(score and passes(score) and best not in duplicates)
+    if best in duplicates:
+        summary = "这张仍与其他镜头构图相近，建议换个机位。"
+        fix = "换拍摄角度与前后景布置，同时保留本镜动作和商品外观。"
+    elif passed:
+        summary = "换机位重绘后选中这张。" if retry_selected else "选了构图和全片其他镜头更不同的一张。"
+        fix = ""
+    elif retry_selected and score is None:
+        summary = "换机位后已避开相似画面，请核对商品与动作。"
+        fix = ""
+    else:
+        summary = "这张仍有画面问题，建议修改。"
+        fix = "修正以下问题：" + "；".join((score or {}).get("issues", [])[:3]) if score and score["issues"] else ""
+    return {**report, "best": best, "passed": passed, "summary": summary, "fix": fix}
 
 
 class CandScore(BaseModel):
@@ -42,7 +135,7 @@ def _total(s: dict, has_ref: bool) -> float:
     return round(v, 1)
 
 
-async def critique_keyframes(ref: Path | None, candidates: list[Path], shot, anchors: str) -> dict | None:
+async def critique_keyframes(ref: Path | None, candidates: list[Path], shot, anchors: str, *, angle: str = "") -> dict | None:
     """Returns {"best": i, "scores": [...], "summary": str, "fix": str, "passed": bool} or None (no VLM)."""
     p = get_llm_profile()
     if p.is_mock or p.provider_type == "mock" or not candidates:
@@ -67,6 +160,15 @@ async def critique_keyframes(ref: Path | None, candidates: list[Path], shot, anc
             "配方指定悬空的主体属于正常布置，只核对它的原料类型及杯中其余可见细节。"
             "如果出现整杯中景、缺少悬空主体或已发生飞溅，intent_match 不超过 4 分。"
         )
+    action = ""
+    if recipe:
+        action = f"目标景别：{recipe.scale}；机位：{angle or recipe.angle}；首帧动作：{recipe.frame}。"
+        if angle:
+            action += "重绘机位以单列的「机位」为准，首帧动作描述只用于核对主体与瞬间。"
+        if recipe.id in shot_recipes.HAND_SHOTS:
+            action += "必须看到一只自然的手接触商品；缺手、未接触或手畸形明显时，intent_match 不超过 4 分。"
+        if shot_recipes.is_ingredient_or_craft(recipe):
+            action += "必须看到配方中的原料或正在制作的瞬间。如果只画完整成品或静置成品，intent_match 不超过 4 分。"
     ref_line = (
         "图0 是商家实拍的商品原图，是唯一的标准答案。"
         + (f"文字备注（可能不准，与图0冲突时一律以图0为准）：{anchors}。" if anchors else "")
@@ -81,7 +183,7 @@ async def critique_keyframes(ref: Path | None, candidates: list[Path], shot, anc
             CriticOut,
             "你是电商广告画面质检员，只做客观对比，不评价审美偏好。先找缺陷再打分，必须指出具体位置。只输出 JSON。",
             f"{ref_line}{cand_line}。\n"
-            f"本镜头意图：{shot.title}｜{shot.visual_description_zh}\n"
+            f"本镜头意图：{shot.title}｜{shot.visual_description_zh}\n{action}\n"
             "对每个候选逐项打 0-10 分：\n"
             f"{appearance}图0 可能是随手拍或示意图，只比较商品本身的外观要素，不比较画风、拍摄角度、光线和背景。\n"
             "2 text_artifacts：是否出现任何文字/伪文字/乱码/水印/Logo（出现即≤3分）。\n"
@@ -112,11 +214,7 @@ async def critique_keyframes(ref: Path | None, candidates: list[Path], shot, anc
             scores.append(d)
     if not scores:
         return None
-    def passes(score: dict) -> bool:
-        return (score["product_fidelity"] >= PASS_PRODUCT and score["text_artifacts"] >= PASS_TEXT
-                and score["intent_match"] >= PASS_INTENT)
-
-    eligible = ([score for score in scores if passes(score)] or scores) if crop else scores
+    eligible = [score for score in scores if passes(score)] or scores
     best = max(eligible, key=lambda d: d["total"])
     if 0 <= out.best_index < len(candidates):
         chosen = next((d for d in eligible if d["index"] == out.best_index), best)

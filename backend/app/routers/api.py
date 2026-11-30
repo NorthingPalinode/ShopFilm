@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -13,8 +15,10 @@ from ..services.bootstrap_assets import BGM_TRACKS
 from ..services.media import abs_path
 from ..services.overlay import ensure_overlay
 from ..services.providers import providers_info, test_profile_connection
+from ..services.worker import VideoSubmissionUncertain, worker
 
 router = APIRouter(prefix="/api")
+log = logging.getLogger("shopfilm.api")
 
 
 # ---------------------------------------------------------------- bodies
@@ -518,7 +522,13 @@ def delete_asset(pid: str, aid: str, db: Session = Depends(get_db)):
 @router.post("/projects/{pid}/analyze")
 async def analyze(pid: str, body: AnalyzeBody, db: Session = Depends(get_db)):
     p = ops.get_project(db, pid)
-    await ops.analyze(db, p, body.raw_prompt)
+    try:
+        await ops.analyze(db, p, body.raw_prompt)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.exception("Product analysis failed")
+        raise HTTPException(502, "商品识别失败，请稍后重试，或在「模型配置」中检查识图模型。") from exc
     db.commit()
     return ops.aggregate(db, ops.get_project(db, pid))
 
@@ -535,7 +545,13 @@ def put_brief(pid: str, body: BriefBody, db: Session = Depends(get_db)):
 @router.post("/projects/{pid}/concepts/generate")
 async def gen_concepts(pid: str, body: RefineBody, db: Session = Depends(get_db)):
     p = ops.get_project(db, pid)
-    await ops.generate_concepts(db, p, body.refine.strip())
+    try:
+        await ops.generate_concepts(db, p, body.refine.strip())
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.exception("Creative generation failed")
+        raise HTTPException(502, "创意生成失败，请稍后重试，或在「模型配置」中检查文本模型。") from exc
     db.commit()
     return ops.aggregate(db, ops.get_project(db, pid))
 
@@ -552,7 +568,13 @@ def select_concept(pid: str, cid: str, db: Session = Depends(get_db)):
 @router.post("/projects/{pid}/storyboard/generate")
 async def gen_storyboard(pid: str, body: StoryboardGenerateBody | None = None, db: Session = Depends(get_db)):
     p = ops.get_project(db, pid)
-    await ops.generate_storyboard(db, p, shot_count=body.shot_count if body else None)
+    try:
+        await ops.generate_storyboard(db, p, shot_count=body.shot_count if body else None)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.exception("Storyboard generation failed")
+        raise HTTPException(502, "分镜生成失败，请稍后重试，或在「模型配置」中检查文本模型。") from exc
     db.commit()
     try:
         await ops.prepare_voice(db, ops.get_project(db, pid), expand=True)
@@ -601,7 +623,7 @@ def patch_shot(sid: str, body: dict, db: Session = Depends(get_db)):
 
 
 @router.post("/projects/{pid}/keyframes/generate-all")
-def gen_keyframes(pid: str, only_missing: bool = True, db: Session = Depends(get_db)):
+async def gen_keyframes(pid: str, only_missing: bool = True, db: Session = Depends(get_db)):
     p = ops.get_project(db, pid)
     for s in ops.project_shots(db, p):
         if not only_missing or not s.keyframe_asset_id:
@@ -640,6 +662,13 @@ def approve_keyframe(sid: str, approved: bool = True, db: Session = Depends(get_
 
 
 # ---------------------------------------------------------------- step 4/5
+def _resume_video(db: Session, sid: str) -> GenerationTask | None:
+    try:
+        return worker.resume_video(db, sid)
+    except VideoSubmissionUncertain as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.post("/projects/{pid}/videos/generate-all")
 async def gen_videos(pid: str, db: Session = Depends(get_db)):
     p = ops.get_project(db, pid)
@@ -651,7 +680,7 @@ async def gen_videos(pid: str, db: Session = Depends(get_db)):
     db.commit()
     shots = ops.project_shots(db, p)
     for s in shots:
-        if not ops.active_video_asset(db, s) or ops.video_too_short(db, s):
+        if (not ops.active_video_asset(db, s) or ops.video_too_short(db, s)) and not _resume_video(db, s.id):
             ops.enqueue_video(db, s)
     return ops.aggregate(db, p)
 
@@ -659,9 +688,12 @@ async def gen_videos(pid: str, db: Session = Depends(get_db)):
 @router.post("/shots/{sid}/video/generate")
 async def gen_video(sid: str, db: Session = Depends(get_db)):
     shot = ops.get_shot(db, sid)
+    retry = _resume_video(db, sid)
+    if retry:
+        return {"task_id": retry.id}
     await ops.ensure_voice_timing(db, ops.get_project(db, shot.project_id), for_video=True)
     db.commit()
-    t = ops.enqueue_video(db, ops.get_shot(db, sid))
+    t = _resume_video(db, sid) or ops.enqueue_video(db, ops.get_shot(db, sid))
     return {"task_id": t.id}
 
 

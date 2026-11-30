@@ -9,6 +9,9 @@ ASSETS_DIR = BASE_DIR / "assets"
 FONT_PATH = ASSETS_DIR / "fonts" / "NotoSansSC-VF.ttf"
 SEED_DIR = Path(__file__).resolve().parent / "seed"
 
+MIN_TOTAL, MAX_TOTAL = 15, 30
+MIN_SHOT_SECONDS, MAX_SHOT_SECONDS = 3, 5
+
 STORAGE_SUBDIRS = [
     "uploads", "keyframes", "videos", "audio", "overlays", "previews", "exports", "cache", "covers",
     "archive/llm", "archive/images", "archive/videos", "archive/video_tasks", "archive/audio", "archive/exports",

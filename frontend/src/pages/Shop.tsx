@@ -14,8 +14,10 @@ const FIELDS = [
   ["tagline", "一句话招牌（可选）", "一杯好咖啡，陪你上完早八", 70],
 ] as const;
 
-function ShopForm({ initial }: { initial: ShopProfile }) {
+function ShopForm({ initial }: { initial: ShopProfile & { end_card_seconds?: number; max_shots_duration?: number } }) {
   const [profile, setProfile] = useState(initial);
+  const cardSeconds = initial.end_card_seconds ?? 3;
+  const maxShotsDuration = initial.max_shots_duration ?? 27;
   const client = useQueryClient();
   const sync = (saved: ShopProfile) => {
     client.setQueryData(["shop"], saved);
@@ -62,7 +64,7 @@ function ShopForm({ initial }: { initial: ShopProfile }) {
           </label>
           <label className="flex items-start gap-3 rounded-xl bg-subtle p-3">
             <input type="checkbox" className="mt-1 accent-coffee" checked={profile.auto_end_card} onChange={(event) => setProfile({ ...profile, auto_end_card: event.target.checked })} />
-            <span><b>每条片子结尾自动加门店卡</b><small className="block text-secondary">约 2 秒，不占镜头数。开启后镜头最多合计 28 秒。</small></span>
+            <span><b>每条片子结尾自动加门店卡</b><small className="block text-secondary">约 {cardSeconds} 秒，不占镜头数。开启后镜头最多合计 {maxShotsDuration} 秒。</small></span>
           </label>
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" loading={save.isPending} disabled={upload.isPending || (profile.auto_end_card && !profile.name.trim())}>保存</Button>
@@ -71,7 +73,7 @@ function ShopForm({ initial }: { initial: ShopProfile }) {
         </form>
       </Card>
       <Card className="p-4 sm:p-6 md:sticky md:top-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-1.5"><h2 className="text-xl font-extrabold">门店卡预览</h2><Badge>{profile.auto_end_card ? "结尾 2 秒" : "已关闭片尾卡"}</Badge></div>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-1.5"><h2 className="text-xl font-extrabold">门店卡预览</h2><Badge>{profile.auto_end_card ? `结尾 ${cardSeconds} 秒` : "已关闭片尾卡"}</Badge></div>
         <div className="relative mx-auto flex aspect-[9/16] max-w-[300px] items-center overflow-hidden rounded-lg bg-canvas p-[6%] text-center shadow-popover">
           <div className="absolute inset-x-0 top-0 h-[34%]" style={{ background: profile.brand_color }} />
           <div className="relative flex h-[74%] w-full flex-col items-center rounded-lg bg-surface px-3 pt-5 pb-3">

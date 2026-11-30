@@ -3,8 +3,6 @@ import clsx from "clsx";
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
-  Download,
   Film,
   GitCompare,
   Mic,
@@ -17,11 +15,13 @@ import {
   Sparkles,
   Wand2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { FilmDownload, useFilmChecklist } from "../components/FilmDownload";
 import { ProjectVideoMenu, ProjectVoiceMenu } from "../components/ProductionControls";
 import { Badge, Button, Card, Spinner, errMsg, inputCls, toast } from "../components/ui";
 import { api } from "../lib/api";
-import { fmtSec, useDebounced, useProjectAction } from "../lib/hooks";
+import { fmtSec, useDebounced, useFinishedPreview, useProjectAction } from "../lib/hooks";
+import { filmDuration, shotDescription } from "../lib/production";
 import type { ProjectState, Shot, Task } from "../lib/types";
 import { TextRow, useNarrationAction, useShotDraft } from "./Step3Storyboard";
 import { GenerationSummary, activeVideo, latestVideo } from "./Step4Generate";
@@ -34,6 +34,9 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
   const [seekTo, setSeekTo] = useState<{ t: number; n: number } | null>(null);
   const safeSel = Math.min(sel, Math.max(0, data.shots.length - 1));
   const shot = data.shots[safeSel];
+  const { preview, saved } = useFinishedPreview(data);
+  const measured = preview?.duration_sec;
+  const hasCard = saved?.includes_end_card ?? (preview && (data.preview_stale || data.preview?.id !== preview.id) ? null : data.end_card_seconds > 0);
 
   const pick = (i: number) => {
     setSel(i);
@@ -46,9 +49,9 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
       <div className="w-full shrink-0 lg:sticky lg:top-[112px] lg:w-[356px] xl:w-[388px]">
         <Card className="overflow-hidden p-4">
           <div className="mb-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="min-w-0">
               <span className="text-[13px] font-semibold text-coffee">成片预览</span>
-              <Badge tone="neutral">{data.shots.length} 镜 · {data.total_duration.toFixed(1)}s</Badge>
+              <p className="mt-1 text-xs text-secondary">{filmDuration(measured ?? data.total_duration + data.end_card_seconds, hasCard)}</p>
             </div>
             {shot && (
               <span className="truncate text-[12px] text-muted">
@@ -57,13 +60,12 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
             )}
           </div>
 
-          <PreviewPlayer data={data} seekTo={seekTo} onShotChange={setSel} />
+          <PreviewPlayer data={data} url={preview?.url ?? null} seekTo={seekTo} onShotChange={setSel} />
 
           {/* Shot timeline filmstrip directly docked beneath player */}
           <div className="mt-4 border-t border-border-warm/80 pt-3">
             <div className="mb-2 flex items-center justify-between text-[11.5px] text-muted">
               <span>分镜轨道（点击定位）</span>
-              <span>同源渲染管线</span>
             </div>
             <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-thin">
               {data.shots.map((s, i) => {
@@ -89,7 +91,7 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
                         {i + 1}. {s.title}
                       </div>
                       <div className="text-[9.5px] text-surface/80">
-                        {s.duration_sec.toFixed(1)}s {v ? `· v${v.version_no}` : "· 待生成"}
+                        {s.duration_sec.toFixed(1)} 秒 {v ? `· 第 ${v.version_no} 版` : "· 待拍摄"}
                       </div>
                     </div>
                     {(s.video_stale || busy) && (
@@ -106,8 +108,8 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
       </div>
 
       {/* ---------------- Right: Spacious Editing Studio */}
-      <Card className="min-w-0 flex-1 overflow-hidden">
-        <div className="flex border-b border-border-warm bg-canvas/65 px-2 pt-2">
+      <Card className="min-w-0 flex-1">
+        <div className="flex overflow-x-auto rounded-t-lg border-b border-border-warm bg-canvas/65 px-2 pt-2 scrollbar-thin">
           {(
             [
               ["shot", "单镜重拍", Wand2],
@@ -147,22 +149,25 @@ export default function Step5Edit({ data }: { data: ProjectState }) {
 // ======================================================================= preview
 function PreviewPlayer({
   data,
+  url,
   seekTo,
   onShotChange,
 }: {
   data: ProjectState;
+  url: string | null;
   seekTo: { t: number; n: number } | null;
   onShotChange: (i: number) => void;
 }) {
   const id = data.project.id;
   const ref = useRef<HTMLVideoElement>(null);
   const [time, setTime] = useState(0);
-  const qc = useQueryClient();
   const p = data.preview;
-  const rendering = p?.status === "pending" || p?.status === "rendering";
-  const url = p?.status === "succeeded" ? p.url : null;
+  const render = useProjectAction(id, () => api.preview(id));
+  const rendering = render.isPending || p?.status === "pending" || p?.status === "rendering";
+  const failed = render.isError || p?.status === "failed";
   const [shownUrl, setShownUrl] = useState<string | null>(url);
   const resume = useRef<{ t: number; playing: boolean } | null>(null);
+  const autoAttempt = useRef("");
 
   useEffect(() => {
     if (url && url !== shownUrl) {
@@ -173,19 +178,18 @@ function PreviewPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);
 
-  const trigger = useDebounced(async () => {
-    try {
-      await api.preview(id);
-      qc.invalidateQueries({ queryKey: ["project", id] });
-    } catch (e) {
-      toast(errMsg(e));
-    }
+  const { mutate } = render;
+  const version = JSON.stringify([p?.id, data.project.updated_at, data.end_card_seconds]);
+  const { schedule, cancel } = useDebounced((scheduledVersion: string) => {
+    autoAttempt.current = scheduledVersion;
+    mutate(undefined);
   }, 900);
 
   useEffect(() => {
-    if (data.preview_stale && !rendering) trigger();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data.preview_stale, rendering, data.project.updated_at]);
+    if (!data.preview_stale) autoAttempt.current = "";
+    else if (!rendering && !failed && autoAttempt.current !== version) schedule(version);
+    return cancel;
+  }, [data.preview_stale, rendering, failed, version, schedule, cancel]);
 
   useEffect(() => {
     if (seekTo && ref.current) {
@@ -211,6 +215,7 @@ function PreviewPlayer({
           <video
             ref={ref}
             src={shownUrl}
+            poster={data.shots[0]?.keyframe_url ?? undefined}
             onLoadedMetadata={(e) => {
               const r = resume.current;
               if (!r) return;
@@ -239,7 +244,14 @@ function PreviewPlayer({
       {p?.warnings?.length ? (
         <div className="mt-2.5 rounded-lg bg-amber-50 px-3 py-2 text-[11.5px] leading-relaxed text-warning">{p.warnings.join("；")}</div>
       ) : null}
-      {p?.status === "failed" && <div className="mt-2.5 rounded-lg bg-red-50 px-3 py-2 text-[11.5px] text-danger">{p.error}</div>}
+      {failed && !rendering && <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-danger" role="alert">
+        <span>预览合成失败</span>
+        <Button size="sm" variant="outline" onClick={() => mutate(undefined)}>重新合成</Button>
+      </div>}
+      {!failed && !rendering && data.preview_stale && <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-canvas px-3 py-2 text-sm text-secondary">
+        <span>预览待更新</span>
+        <Button size="sm" variant="outline" onClick={() => { cancel(); autoAttempt.current = version; mutate(undefined); }}>更新预览</Button>
+      </div>}
     </div>
   );
 }
@@ -251,7 +263,6 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
   const [chips, setChips] = useState<string[]>([]);
   const [feedback, setFeedback] = useState("");
   const [compare, setCompare] = useState<Task | null>(null);
-  const [showPrompt, setShowPrompt] = useState(false);
   const active = activeVideo(shot);
   const latest = latestVideo(shot);
   const busy = latest && (latest.status === "pending" || latest.status === "running");
@@ -267,14 +278,7 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
       toast(errMsg(e));
     }
   };
-  const reshoot = async () => {
-    try {
-      await api.genVideo(shot.id);
-      refresh();
-    } catch (e) {
-      toast(errMsg(e));
-    }
-  };
+  const reshoot = useProjectAction(id, () => api.genVideo(shot.id));
 
   return (
     <div className="space-y-4">
@@ -285,16 +289,16 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
             <div className="flex items-center gap-2">
               <Badge tone="brew">镜头 {shot.order_index + 1}</Badge>
               <span className="font-semibold text-coffee">{shot.title}</span>
-              <span className="ml-auto text-[12px] text-muted">{shot.duration_sec.toFixed(1)}s</span>
+              <span className="ml-auto text-[12px] text-muted">{shot.duration_sec.toFixed(1)} 秒</span>
             </div>
-            <p className="mt-2 text-[13px] leading-relaxed text-secondary">{shot.visual_description_zh}</p>
+            <p className="mt-2 text-[13px] leading-relaxed text-secondary">{shotDescription(shot)}</p>
           </div>
 
           {shot.video_stale && (
             <div className="flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-[12px] text-warning">
               <AlertTriangle className="size-4 shrink-0" />
-              首帧已更换，当前视频基于旧首帧。
-              <Button size="sm" variant="outline" className="ml-auto" onClick={reshoot} disabled={!!busy}>
+              开场画面已换，可以按新画面重拍。
+              <Button size="sm" variant="outline" className="ml-auto" loading={reshoot.isPending} onClick={() => reshoot.mutate(undefined)} disabled={!!busy || regen.isPending}>
                 按新首帧重拍
               </Button>
             </div>
@@ -322,7 +326,7 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
             </div>
             <textarea
               className={clsx(inputCls, "mt-2.5 min-h-20 resize-none text-[13px]")}
-              placeholder="也可以直接说，例如：让燕麦奶倒入时的分层感更明显一点"
+              placeholder="例如：画面再亮一点，让顾客看清商品细节"
               value={feedback}
               onChange={(e) => setFeedback(e.target.value)}
             />
@@ -332,7 +336,7 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
                 className="flex-1"
                 icon={<Sparkles className="size-4" />}
                 loading={regen.isPending}
-                disabled={!!busy || (!feedback.trim() && !chips.length) || !shot.keyframe_url}
+                disabled={!!busy || reshoot.isPending || (!feedback.trim() && !chips.length) || !shot.keyframe_url}
                 onClick={() =>
                   regen.mutate(undefined, {
                     onSuccess: () => {
@@ -349,20 +353,10 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
             <p className="mt-1.5 text-[11.5px] text-muted">只会重新生成这一个镜头，其他镜头和历史版本都会完整保留。</p>
           </div>
 
-          <div>
-            <button
-              type="button"
-              className="flex items-center gap-1 text-[12px] text-muted hover:text-coffee"
-              onClick={() => setShowPrompt((v) => !v)}
-            >
-              <ChevronDown className={clsx("size-3.5 transition", showPrompt && "rotate-180")} /> 查看当前视频提示词
-            </button>
-            {showPrompt && (
-              <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap rounded-lg bg-canvas p-2.5 text-[11px] leading-relaxed text-secondary">
-                {active?.prompt_used || shot.video_prompt}
-              </pre>
-            )}
-          </div>
+          {import.meta.env.DEV && <details className="text-[12px] text-muted">
+            <summary>高级</summary>
+            <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap rounded-lg bg-canvas p-2.5 leading-relaxed text-secondary">{active?.prompt_used || shot.video_prompt}</pre>
+          </details>}
         </div>
 
         {/* Right: version history & compare */}
@@ -379,7 +373,7 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
               </div>
               <CompareView a={active} b={compare} />
               <Button size="sm" className="mt-3 w-full" onClick={() => select(compare)}>
-                改用 v{compare.version_no}
+                改用第 {compare.version_no} 版
               </Button>
             </div>
           )}
@@ -395,7 +389,7 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
                     className={clsx("rounded-xl border px-3 py-2.5", isActive ? "border-coffee/40 bg-accent-soft/40" : "border-border-warm bg-surface")}
                   >
                     <div className="flex items-center gap-2">
-                      <span className="font-semibold text-coffee">v{v.version_no}</span>
+                      <span className="font-semibold text-coffee">第 {v.version_no} 版</span>
                       {isActive && <Badge tone="ai">正在使用</Badge>}
                       {v.status !== "succeeded" && (
                         <Badge tone={v.status === "failed" ? "bad" : "ai"}>
@@ -408,7 +402,7 @@ function ShotPanel({ shot, data }: { shot: Shot; data: ProjectState }) {
                           )}
                         </Badge>
                       )}
-                      {v.is_mock && <Badge tone="mock">MOCK</Badge>}
+                      {import.meta.env.DEV && v.is_mock && <Badge tone="mock">MOCK</Badge>}
                       <span className="ml-auto text-[11px] text-muted">{v.elapsed_sec != null ? fmtSec(v.elapsed_sec) : ""}</span>
                     </div>
                     {v.change_summary && <p className="mt-1.5 text-[12px] leading-relaxed text-secondary">导演改动：{v.change_summary}</p>}
@@ -520,7 +514,7 @@ function ShotTextEditor({
   active: boolean;
   onFocus: () => void;
 }) {
-  const { draft, update, error } = useShotDraft(shot, projectId);
+  const { draft, update, retry, error, saving } = useShotDraft(shot, projectId);
   const lim = shot.char_limit;
   return (
     <div
@@ -534,7 +528,7 @@ function ShotTextEditor({
         <Badge tone={active ? "ai" : "brew"}>镜头 {shot.order_index + 1}</Badge>
         <span className="truncate font-semibold text-coffee">{shot.title}</span>
         <span className="ml-auto shrink-0 text-muted">
-          {shot.tts_stale ? "待配音定时" : `${shot.duration_sec.toFixed(1)}s`}{!soundOnly && ` · ≤${lim} 字`}
+          {shot.tts_stale ? "待配音定时" : `${shot.duration_sec.toFixed(1)} 秒`}{!soundOnly && ` · 最多 ${lim} 字`}
         </span>
       </div>
       <div className="space-y-2">
@@ -552,7 +546,8 @@ function ShotTextEditor({
           </p>
         )}
       </div>
-      {error && <p className="mt-1.5 text-[12px] text-danger">{error}</p>}
+      {error && <div role="alert" className="mt-1.5 text-[12px] text-danger">保存失败，修改仍留在这里。{error} <button type="button" className="font-semibold underline" onClick={retry}>重试保存</button></div>}
+      {saving && <p className="mt-1.5 text-[11px] text-muted" role="status">保存中…</p>}
     </div>
   );
 }
@@ -666,19 +661,8 @@ function AudioPanel({ data }: { data: ProjectState }) {
 
 // ======================================================================= review & export
 function ExportPanel({ data }: { data: ProjectState }) {
-  const id = data.project.id;
-  const sig = useMemo(
-    () => JSON.stringify([data.project.updated_at, data.shots.map((s) => [s.active_video_task_id, s.subtitle_text, s.narration_text, s.duration_sec])]),
-    [data],
-  );
-  const cl = useQuery({ queryKey: ["checklist", id, sig], queryFn: () => api.checklist(id) });
+  const cl = useFilmChecklist(data);
   const [appearance, setAppearance] = useState(false);
-  const exp = useProjectAction(id, () => api.export(id, { appearance }));
-  const job = data.export;
-  const exporting = job?.status === "pending" || job?.status === "rendering";
-  const blocking = (cl.data?.items ?? []).filter((i) => i.blocking && !i.ok);
-  const canExport = !!cl.data && blocking.length === 0 && appearance && !exporting;
-  const isMock = data.providers.video.is_mock;
 
   return (
     <div className="grid gap-5 xl:grid-cols-2">
@@ -720,7 +704,9 @@ function ExportPanel({ data }: { data: ProjectState }) {
                     <Badge className="ml-1.5" tone="neutral">
                       系统判定
                     </Badge>
-                    {it.detail && <span className={clsx("block text-[11px]", it.ok ? "text-muted" : "text-danger")}>{it.detail}</span>}
+                    {it.key === "duration" && cl.data ? (
+                      <span className={clsx("block text-[11px]", it.ok ? "text-muted" : "text-danger")}>{filmDuration(cl.data.total_duration, data.end_card_seconds > 0)}</span>
+                    ) : it.detail && <span className={clsx("block text-[11px]", it.ok ? "text-muted" : "text-danger")}>{it.detail}</span>}
                   </span>
                 </div>
               ),
@@ -729,50 +715,11 @@ function ExportPanel({ data }: { data: ProjectState }) {
           </div>
         </div>
 
-        {isMock && (
+        {import.meta.env.DEV && data.providers.video.is_mock && (
           <div className="rounded-xl bg-accent-soft px-3.5 py-2.5 text-[12px] text-coffee">当前视频为 MOCK 演示，导出文件名带 _MOCK，仅用于联调。</div>
         )}
 
-        <div>
-          <Button
-            size="lg"
-            className="w-full"
-            icon={<Download className="size-4" />}
-            loading={exp.isPending || exporting}
-            disabled={!canExport}
-            onClick={() => exp.mutate(undefined)}
-          >
-            {exporting ? "正在合成 1080×1920 成片…" : "导出 1080×1920 MP4 成片"}
-          </Button>
-          {!appearance && <p className="mt-1.5 text-center text-[11.5px] text-muted">请先勾选上方「商品外观与实物一致」确认框</p>}
-        </div>
-
-        {job && (
-          <div className="rounded-xl border border-border-warm bg-canvas/30 p-3.5">
-            {job.status === "succeeded" && job.url ? (
-              <div className="flex flex-col items-center gap-3 sm:flex-row">
-                <video src={job.url} controls className="aspect-[9/16] w-36 shrink-0 rounded-lg bg-ink" />
-                <div className="min-w-0 flex-1 space-y-2 text-[12.5px]">
-                  <div className="font-semibold text-coffee">成片已导出就绪</div>
-                  <div className="text-muted">1080×1920 · {job.duration_sec?.toFixed(1)}s · H.264 / AAC</div>
-                  {job.warnings.length > 0 && <p className="text-[12px] text-warning">{job.warnings.join("；")}</p>}
-                  <a
-                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-coffee px-4 text-[13px] font-medium text-surface shadow-sm hover:bg-[#5A3726]"
-                    href={api.downloadUrl(job.id)}
-                  >
-                    <Download className="size-3.5" /> 下载 MP4 成片
-                  </a>
-                </div>
-              </div>
-            ) : job.status === "failed" ? (
-              <p className="text-[12px] text-danger">导出失败：{job.error}</p>
-            ) : (
-              <p className="flex items-center gap-2 text-[12px] text-muted">
-                <Spinner /> 正在烧录贴片、混音并编码…
-              </p>
-            )}
-          </div>
-        )}
+        <FilmDownload data={data} checked={appearance} checklist={cl} fullWidth />
       </div>
 
       {/* Right: dual-platform publish pack + generation record */}
@@ -807,7 +754,7 @@ function PublishPackPanel({ data }: { data: ProjectState }) {
         <span className="text-[13.5px] font-semibold text-coffee">双平台发布包</span>
         <span className="text-[11px] text-muted">标题 · 正文 · 话题 · 封面</span>
         <Button size="sm" variant={dual ? "ghost" : "ai"} className="ml-auto" loading={gen.isPending} onClick={() => gen.mutate(undefined)}>
-          {dual ? "重新生成" : legacy ? "生成双平台版本" : "一键生成"}
+          {data.project.publish_stale ? "更新文案" : dual ? "重新生成" : legacy ? "生成双平台版本" : "一键生成"}
         </Button>
       </div>
       {dual && (
@@ -826,13 +773,14 @@ function PublishPackPanel({ data }: { data: ProjectState }) {
         </div>
       )}
       {legacy && <p className="mt-3 text-[12px] text-muted">这是旧版单平台文案，点「生成双平台版本」同时生成抖音和小红书两套。</p>}
+      {data.project.publish_stale && <p className="mt-3 text-[12px] text-warning">作品已修改，请更新发布文案。</p>}
       {pack && (
         <div className="mt-3 space-y-3 text-[13px]">
           <div className="space-y-1.5">
             {pack.titles.map((t) => (
               <div key={t} className="flex items-center gap-2 rounded-lg bg-canvas px-2.5 py-1.5">
                 <span className="flex-1 text-coffee">{t}</span>
-                <button type="button" className="text-[12px] text-coffee hover:underline" onClick={() => copy(t)}>
+                <button type="button" className="text-[12px] text-coffee hover:underline disabled:text-muted" disabled={data.project.publish_stale} onClick={() => copy(t)}>
                   复制
                 </button>
               </div>
@@ -843,7 +791,8 @@ function PublishPackPanel({ data }: { data: ProjectState }) {
             <p className="mt-1.5 text-coffee">{pack.hashtags.map((h) => "#" + h).join(" ")}</p>
             <button
               type="button"
-              className="mt-1.5 text-[12px] text-coffee hover:underline"
+              className="mt-1.5 text-[12px] text-coffee hover:underline disabled:text-muted"
+              disabled={data.project.publish_stale}
               onClick={() => copy(`${pack.body}\n\n${pack.hashtags.map((h) => "#" + h).join(" ")}`)}
             >
               复制正文 + 话题

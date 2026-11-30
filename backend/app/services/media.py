@@ -95,10 +95,13 @@ _RES_RE = re.compile(r"Video:.*?(\d{2,5})x(\d{2,5})")
 
 def probe(path: Path) -> dict:
     """Probe duration/resolution without ffprobe (parses `ffmpeg -i` output)."""
-    proc = subprocess.run(
-        [FFMPEG, "-hide_banner", "-i", str(path)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
+    try:
+        proc = subprocess.run(
+            [FFMPEG, "-hide_banner", "-i", str(path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise FFmpegError("读取媒体时长和分辨率超时，请检查文件后重试。") from exc
     out = proc.stderr
     info: dict = {}
     m = _DUR_RE.search(out)

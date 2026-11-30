@@ -27,6 +27,10 @@ class PollResult:
     error: str = ""
 
 
+class VideoSubmissionRejected(RuntimeError):
+    """The request was rejected before it could create a remote task."""
+
+
 class VideoProvider:
     name = "base"
     is_mock = False
@@ -136,7 +140,7 @@ class ArkSeedanceVideo(VideoProvider):
     def _headers(self) -> dict:
         key = resolve_api_key(self.profile)
         if not key:
-            raise RuntimeError(f"视频模型「{self.profile.label}」未配置 API Key")
+            raise VideoSubmissionRejected(f"视频模型「{self.profile.label}」未配置 API Key")
         return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
     def _is_v2(self) -> bool:
@@ -203,7 +207,8 @@ class ArkSeedanceVideo(VideoProvider):
                 hint = ""
                 if "does not support the agent plan feature" in r.text:
                     hint = "（提示：火山方舟 Agent Plan 视频模型需 Large/Max 套餐；如为 Small/Medium，请在「模型配置」中导入按量付费 Ark Key 或其他视频模型）"
-                raise RuntimeError(f"{self.name} ({self.model}) 提交失败 {r.status_code}: {r.text[:400]}{hint}")
+                error = VideoSubmissionRejected if 400 <= r.status_code < 500 and r.status_code not in (408, 409) else RuntimeError
+                raise error(f"{self.name} ({self.model}) 提交失败 {r.status_code}: {r.text[:400]}{hint}")
             ext_id = r.json()["id"]
 
         archive_video_submission(
@@ -227,11 +232,14 @@ class ArkSeedanceVideo(VideoProvider):
 
     async def poll(self, external_id):
         base = self.profile.base_url.rstrip("/")
-        async with httpx.AsyncClient(timeout=30) as client:
-            r = await client.get(f"{base}/contents/generations/tasks/{external_id}", headers=self._headers())
-            if r.status_code >= 400:
-                return PollResult("running", error=f"poll http {r.status_code}")
-            data = r.json()
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                r = await client.get(f"{base}/contents/generations/tasks/{external_id}", headers=self._headers())
+        except httpx.TransportError as exc:
+            return PollResult("running", error=f"轮询网络异常：{type(exc).__name__}")
+        if r.status_code >= 400:
+            return PollResult("running", error=f"poll http {r.status_code}")
+        data = r.json()
         status = data.get("status")
         if status == "succeeded":
             return PollResult("succeeded", result_url=(data.get("content") or {}).get("video_url"))
@@ -287,7 +295,7 @@ class MiniMaxVideo(VideoProvider):
     def _headers(self) -> dict:
         key = resolve_api_key(self.profile)
         if not key:
-            raise RuntimeError(f"视频模型「{self.profile.label}」未配置 MiniMax API Key")
+            raise VideoSubmissionRejected(f"视频模型「{self.profile.label}」未配置 MiniMax API Key")
         return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
     def gen_duration(self, wanted: int) -> int:
@@ -330,7 +338,8 @@ class MiniMaxVideo(VideoProvider):
                 hint = "（提示：国内账号的 Key 用 https://api.minimax.cn，海外账号用 https://api.minimax.io）"
             elif r.status_code == 402:
                 hint = "（MiniMax 账户余额不足）"
-            raise RuntimeError(f"{self.name} ({self.model}) 提交失败 {r.status_code}: {self._err(r)}{hint}")
+            error = VideoSubmissionRejected if 400 <= r.status_code < 500 and r.status_code not in (408, 409) else RuntimeError
+            raise error(f"{self.name} ({self.model}) 提交失败 {r.status_code}: {self._err(r)}{hint}")
         data = r.json()
         ext_id = str(data.get("task_id") or (data.get("task") or {}).get("id") or data.get("id") or "")
         if not ext_id:
@@ -349,8 +358,11 @@ class MiniMaxVideo(VideoProvider):
         return ext_id
 
     async def poll(self, external_id):
-        async with httpx.AsyncClient(timeout=30) as client:
-            r = await client.get(f"{self._base()}/v2/query/video_generation/{external_id}", headers=self._headers())
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                r = await client.get(f"{self._base()}/v2/query/video_generation/{external_id}", headers=self._headers())
+        except httpx.TransportError as exc:
+            return PollResult("running", error=f"轮询网络异常：{type(exc).__name__}")
         if r.status_code >= 400:
             if r.status_code == 400 and "invalid task_id" in r.text.lower():
                 return PollResult("failed", error="MiniMax 任务已过期或不存在")

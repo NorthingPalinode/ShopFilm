@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import ASSETS_DIR, BASE_DIR, STORAGE_DIR, ensure_dirs, settings
 from .db import Base, engine, ensure_columns
 from .routers.api import router
+from .routers.quick import router as quick_router
 from .routers.share import router as share_router
 from .services.bootstrap_assets import ensure_builtin_assets
 from .services.worker import worker
@@ -36,6 +37,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(router)
+app.include_router(quick_router)
 app.include_router(share_router)
 
 

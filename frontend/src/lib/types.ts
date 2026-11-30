@@ -135,6 +135,12 @@ export interface Job {
   created_at?: string | null;
 }
 
+export interface FinishedPreview {
+  preview: Job;
+  includes_end_card: boolean | null;
+  shots: { id: string; duration: number; video_task: string | null }[];
+}
+
 export interface ProviderInfo {
   provider: string;
   model: string;

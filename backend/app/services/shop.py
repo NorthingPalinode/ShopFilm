@@ -4,20 +4,26 @@ from __future__ import annotations
 import io
 import json
 import re
+import subprocess
 from hashlib import sha256
 from pathlib import Path
 from threading import RLock
+from uuid import uuid4
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from pydantic import BaseModel, Field
 
-from ..config import STORAGE_DIR
-from .fonts import font, wrap_text
-from .media import short_hash
+from ..config import MAX_TOTAL, STORAGE_DIR
+from .media import FFmpegError, run_ffmpeg, short_hash
+from .overlay import (
+    H, INK, IVORY, W, Layer, _shadowed, artwork_layer, blend, brand_palette,
+    fit_lines, read_metadata, save_image as save_png,
+)
 
 SHOP_DIR = STORAGE_DIR / "shop"
 PROFILE_PATH = SHOP_DIR / "profile.json"
-CARD_SECONDS = 2
+CARD_SECONDS = 3
+CARD_VERSION = 5
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 _lock = RLock()
 
@@ -32,7 +38,7 @@ class ShopSettings(BaseModel):
     auto_end_card: bool = False
 
 
-def load() -> dict:
+def _profile() -> dict:
     settings = ShopSettings().model_dump() | {"logo_url": None, "qr_url": None}
     try:
         return settings | json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
@@ -40,16 +46,20 @@ def load() -> dict:
         return settings
 
 
+def load() -> dict:
+    return _profile() | {"end_card_seconds": CARD_SECONDS, "max_shots_duration": MAX_TOTAL - CARD_SECONDS}
+
+
 def update(values: dict) -> dict:
     with _lock:
-        data = load() | {k: v.strip() if isinstance(v, str) else v for k, v in values.items()}
+        data = _profile() | {k: v.strip() if isinstance(v, str) else v for k, v in values.items()}
         if data["auto_end_card"] and not data["name"]:
             raise ValueError("请先填写店名，再开启门店卡")
         SHOP_DIR.mkdir(parents=True, exist_ok=True)
         tmp = PROFILE_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(PROFILE_PATH)
-        return data
+        return load()
 
 
 def _brand_color(image: Image.Image) -> str:
@@ -89,49 +99,198 @@ def active_card(profile: dict | None = None) -> dict | None:
 
 
 def draw_card(data: dict, is_mock: bool = False) -> Path:
-    out = SHOP_DIR / f"card_{short_hash('v1', data, is_mock)}.png"
+    """Build the backdrop and carry the render job's shop snapshot to the compositor."""
+    out = SHOP_DIR / f"card_{short_hash(CARD_VERSION, data, is_mock)}.png"
     if out.exists():
         return out
-    w, h = 1080, 1920
-    paper = Image.new("RGB", (w, h), "#F7F2EC")
-    draw = ImageDraw.Draw(paper)
-    color = data["brand_color"] if re.fullmatch(r"#[0-9a-fA-F]{6}", data["brand_color"]) else "#5A3726"
-    draw.rectangle((0, 0, w, 658), fill=color)
-    draw.rounded_rectangle((67, 250, 1013, 1663), radius=58, fill="#FFFDFA")
-
-    def paste_asset(url: str | None, size: tuple[int, int], at: tuple[int, int]) -> bool:
-        path = SHOP_DIR / Path(url or "").name
-        if not url or not path.is_file():
-            return False
-        with Image.open(path) as asset:
-            bitmap = ImageOps.contain(asset.convert("RGBA"), size, Image.Resampling.NEAREST)
-            x, y = at
-            paper.paste(bitmap, (x + (size[0] - bitmap.width) // 2, y + (size[1] - bitmap.height) // 2), bitmap)
-        return True
-
-    draw.rounded_rectangle((420, 353, 660, 593), radius=52, fill="#F3E6D8")
-    if not paste_asset(data.get("logo_url"), (196, 196), (442, 375)):
-        draw.text((540, 474), data["name"][:1], font=font(104, "black"), fill="#5A3726", anchor="mm")
-
-    def lines(text: str, pt: int, y: int, color: str = "#66503F", weight: str = "regular", count: int = 2) -> int:
-        f = font(pt, weight)
-        for line in wrap_text(text, f, 810)[:count]:
-            draw.text((540, y), line, font=f, fill=color, anchor="mt")
-            y += pt + 17
-        return y
-
-    y = lines(data["name"], 83, 661, "#3A2418", "black")
-    y = lines(data.get("tagline", ""), 45, y + 20)
-    y += 36
-    for key in ("branch", "address", "hours"):
-        if data.get(key):
-            y = lines(data[key], 42, y, count=2)
-    if paste_asset(data.get("qr_url"), (300, 300), (624, 1260)):
-        draw.text((774, 1570), "扫码查看门店", font=font(34), fill="#66503F", anchor="mt")
+    brand, _ = brand_palette(data.get("brand_color", ""))
+    light = Image.linear_gradient("L").rotate(33, resample=Image.Resampling.BICUBIC)
+    light = light.crop((45, 45, 211, 211)).resize((W, H), Image.Resampling.BICUBIC)
+    paper = ImageOps.colorize(light, blend(brand, INK, 0.91), blend(brand, INK, 0.12))
+    # Subtle luminance dither keeps the dark gradient smooth through 8-bit output.
+    grain = Image.effect_noise((W, H), 3.3)
+    paper = ImageChops.add(paper, Image.merge("RGB", (grain, grain, grain)), offset=-128)
     if is_mock:
         from .providers.image import draw_mock_badge
 
         draw_mock_badge(paper)
-    SHOP_DIR.mkdir(parents=True, exist_ok=True)
-    paper.save(out)
+    save_png(out, paper, {"shop": data})
     return out
+
+
+def product_frame(source: Path | None, source_key: str, is_still: bool) -> Path | None:
+    if not source or not source.is_file():
+        return None
+    out = STORAGE_DIR / "overlays" / f"shop_frame_{short_hash(CARD_VERSION, source_key, source)}.png"
+    if out.is_file():
+        return out
+    tmp = out.with_suffix(f".{uuid4().hex}.part.png")
+    try:
+        if is_still:
+            with Image.open(source) as image:
+                save_png(out, ImageOps.exif_transpose(image).convert("RGB"))
+        else:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            run_ffmpeg(["-threads", "2", "-i", str(source), "-map", "0:v:0", "-frames:v", "1",
+                        "-vf", "scale='min(1080,iw)':-2:flags=lanczos", "-threads", "1", str(tmp)], timeout=15)
+            tmp.replace(out)
+        return out
+    except (FFmpegError, OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def photo_backdrop(backdrop: Path, frame: Path, color: str, is_mock: bool) -> Path:
+    out = SHOP_DIR / f"photo_{short_hash(CARD_VERSION, backdrop.stem, frame.stem)}.png"
+    if not out.exists():
+        brand, _ = brand_palette(color)
+        with Image.open(frame) as im:
+            photo = ImageOps.fit(im.convert("RGB"), (W // 2, H // 2)).filter(ImageFilter.GaussianBlur(26))
+        tint = Image.new("RGB", photo.size, blend(brand, INK, 0.78))
+        ramp = Image.new("L", (1, 5))
+        ramp.putdata([220, 188, 160, 196, 225])
+        paper = Image.composite(tint, photo, ramp.resize(photo.size, Image.Resampling.BICUBIC))
+        paper = paper.resize((W, H), Image.Resampling.BICUBIC)
+        if is_mock:
+            from .providers.image import draw_mock_badge
+
+            draw_mock_badge(paper)
+        save_png(out, paper)
+    return out
+
+
+def _asset(data: dict, kind: str, side: int) -> Image.Image | None:
+    name = (data.get(f"{kind}_url") or "").strip()
+    if not name:
+        return None
+    try:
+        with Image.open(SHOP_DIR / Path(name).name) as im:
+            method = Image.Resampling.NEAREST if kind == "qr" else Image.Resampling.LANCZOS
+            return ImageOps.contain(im.convert("RGBA"), (side, side), method)
+    except OSError:
+        return None
+
+
+def _detail_icon(draw: ImageDraw.ImageDraw, kind: str, x: int, y: int, color: tuple) -> None:
+    if kind == "address":
+        draw.arc((x + 4, y, x + 28, y + 25), 146, 394, fill=color, width=3)
+        draw.line([(x + 5, y + 17), (x + 16, y + 31), (x + 27, y + 17)], fill=color, width=3, joint="curve")
+        draw.ellipse((x + 12, y + 7, x + 20, y + 15), outline=color, width=2)
+    else:
+        draw.ellipse((x + 1, y + 1, x + 31, y + 31), outline=color, width=3)
+        draw.line([(x + 16, y + 7), (x + 16, y + 17), (x + 23, y + 21)], fill=color, width=3, joint="curve")
+
+
+def card_layers(backdrop: Path, facts: dict, frame: Path | None = None) -> list[Layer]:
+    data = read_metadata(backdrop, "shop")
+    if not data:
+        return []
+    brand, accent = brand_palette(data.get("brand_color", ""))
+    accent = blend(accent, IVORY, 0.22)
+    groups: list[tuple[str, Image.Image, int]] = []
+
+    def copy(values: dict, key: str) -> str:
+        value = " ".join((values.get(key) or "").split())
+        return "" if re.fullmatch(r"\{\{[^{}]+\}\}", value) else value
+
+    def text_row(kind: str, value: str, size: int, weight: str, ink: tuple, gap: int) -> None:
+        if value:
+            f, lines = fit_lines(value, size, 824, 1, weight)
+            img = Image.new("RGBA", (840, size + 10))
+            ImageDraw.Draw(img).text((420, img.height // 2), lines[0], font=f, fill=ink, anchor="mm")
+            groups.append((kind, img, gap))
+
+    if logo := _asset(data, "logo", 174):
+        badge = Image.new("RGBA", (182, 182), IVORY)
+        badge.alpha_composite(logo, ((182 - logo.width) // 2, (182 - logo.height) // 2))
+        mask = Image.new("L", (182 * 3, 182 * 3))
+        ImageDraw.Draw(mask).ellipse((0, 0, mask.width - 1, mask.height - 1), fill=255)
+        badge.putalpha(mask.resize(badge.size, Image.Resampling.LANCZOS))
+        ImageDraw.Draw(badge).ellipse((1, 1, 180, 180), outline=accent, width=3)
+        groups.append(("logo", badge, 0))
+
+    name, branch = (copy(data, k) for k in ("name", "branch"))
+    text_row("name", name, 92, "black", IVORY, 9)
+    text_row("branch", branch, 37, "bold", accent, 0)
+    if name or branch:
+        rule = Image.new("RGBA", (218, 4))
+        draw = ImageDraw.Draw(rule)
+        draw.line((0, 2, 217, 2), fill=accent + (125,), width=2)
+        draw.rounded_rectangle((87, 0, 130, 3), radius=2, fill=accent)
+        groups.append(("rule", rule, 14))
+
+    if frame:
+        photo = Image.new("RGBA", (876, 724))
+        _shadowed(photo, (30, 15, 845, 688), 42, accent, shadow_alpha=165, blur=19, offset=12)
+        with Image.open(frame) as im:
+            bitmap = ImageOps.fit(im.convert("RGB"), (810, 668), Image.Resampling.LANCZOS, centering=(0.5, 0.60))
+        mask = Image.new("L", bitmap.size)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, bitmap.width - 1, bitmap.height - 1), radius=39, fill=255)
+        photo.paste(bitmap, (33, 18), mask)
+        groups.append(("photo", photo, 9))
+
+    product, price, promo = (copy(facts, k) for k in ("name", "price", "promo"))
+    if product or price:
+        match = re.fullmatch(r"[¥￥]?\s*(\d+(?:\.\d+)?)\s*元?", price)
+        price = f"¥{match[1]}" if match else price
+        price_f, prices = fit_lines(price, 82, 300 if product else 824, 1)
+        price_width = price_f.getlength(prices[0]) if price else 0
+        gap = 32 if product and price else 0
+        product_f, products = fit_lines(product, 60, int(824 - price_width - gap), 1, "bold")
+        side = (840 - product_f.getlength(products[0]) - price_width - gap) / 2
+        offer = Image.new("RGBA", (840, 98 if price else 74))
+        draw = ImageDraw.Draw(offer)
+        if product:
+            draw.text((side, offer.height // 2), products[0], font=product_f, fill=IVORY, anchor="lm")
+        if price:
+            draw.text((840 - side, offer.height // 2 - 1), prices[0], font=price_f, fill=accent, anchor="rm")
+        groups.append(("product", offer, 0 if frame else 15))
+
+    if promo:
+        pf, promos = fit_lines(promo, 36, 725, 1, "bold")
+        pill = Image.new("RGBA", (round(pf.getlength(promos[0])) + 64, 58))
+        draw = ImageDraw.Draw(pill)
+        draw.rounded_rectangle((0, 0, pill.width - 1, pill.height - 1), radius=29, fill=accent)
+        draw.text((pill.width // 2, 29), promos[0], font=pf, fill=blend(brand, INK, 0.70), anchor="mm")
+        groups.append(("promo", pill, 1))
+
+    for kind in ("address", "hours"):
+        if value := copy(data, kind):
+            f, lines = fit_lines(value, 37, 744, 2 if kind == "address" else 1, "medium")
+            line_h = f.size + 6
+            text_width = max(f.getlength(line) for line in lines)
+            detail = Image.new("RGBA", (round(text_width) + 48, line_h * len(lines) + 4))
+            draw = ImageDraw.Draw(detail)
+            _detail_icon(draw, kind, 1, (line_h - 32) // 2, accent)
+            for i, line in enumerate(lines):
+                draw.text((48, line_h // 2 + i * line_h + 1), line, font=f, fill=IVORY, anchor="lm")
+            groups.append((kind, detail, 13 if kind == "address" else 5))
+
+    tagline, qr = copy(data, "tagline"), _asset(data, "qr", 98)
+    if qr:
+        footer = Image.new("RGBA", (810, 120))
+        qr_x = footer.width - 120 if tagline else (footer.width - 120) // 2
+        draw = ImageDraw.Draw(footer)
+        draw.rounded_rectangle((qr_x, 0, qr_x + 119, 119), radius=8, fill="white")
+        footer.alpha_composite(qr, (qr_x + (120 - qr.width) // 2, (120 - qr.height) // 2))
+        if tagline:
+            f, lines = fit_lines(tagline, 38, qr_x - 24, 2, "medium")
+            for i, line in enumerate(lines):
+                y = 60 + (i - (len(lines) - 1) / 2) * (f.size + 6)
+                draw.text((qr_x // 2 - 6, y), line, font=f, fill=accent, anchor="mm")
+        groups.append(("footer", footer, 10))
+    else:
+        text_row("tagline", tagline, 39, "medium", accent, 13)
+
+    top, bottom = round(H * 0.08) + 4, round(H * 0.88)
+    height = sum(bitmap.height + gap for _, bitmap, gap in groups)
+    y = top + (bottom - top - height) // 2
+    layers = []
+    for i, (kind, image, gap) in enumerate(groups):
+        y += gap
+        key = short_hash(CARD_VERSION, backdrop.stem, facts, frame.stem if frame else "", kind)
+        layers.append(artwork_layer(image, f"shop_{kind}", key, ((W - image.width) // 2, y),
+                                    0.05 + i * 0.15, rise=max(0, min(32, bottom - y - image.height))))
+        y += image.height
+    return layers

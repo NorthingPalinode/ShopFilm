@@ -1,27 +1,23 @@
-"""Animated subtitles as ASS (rendered by libass inside FFmpeg).
-
-- Karaoke fill driven by the TTS word timestamps (dim -> bright as each word is spoken).
-- Keywords (price / promo / product name) are tinted caramel and "pop" when spoken.
-- Each line enters with a short fade + scale-in instead of appearing as a static plate.
-Layout follows overlay.py's safe zone: bottom 18% and right 15% are avoided.
-"""
+"""Phone-safe ASS captions with timestamped karaoke and brand-accented keywords."""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
-from .fonts import ASS_FONT_FAMILY
+from .fonts import ASS_FONT_FAMILY, font
 from .providers.tts import norm_chars
 
 W, H = 1080, 1920
-MARGIN_L, MARGIN_R = 80, 200
-SUB_BOTTOM = int(H * 0.82) - 30          # baseline of the lowest subtitle line
-MARGIN_V = H - SUB_BOTTOM
+MARGIN_L, MARGIN_R = 72, 196
+MARGIN_V = round(H * 0.20)
+LINE_WIDTH = W - MARGIN_R - MARGIN_L - 30
 
 WHITE = "&H00FFFFFF&"
-DIM = "&H70FFFFFF&"                      # unspoken words: white, ~44% transparent
-KEY = "&H003FB4F5&"                      # caramel/amber (BGR) for keywords
-OUTLINE = "&H00221A12&"
+DIM = "&H40ECE9E6&"
+OUTLINE = "&H00231B17&"
+NO_LINE_START = "，。！？、；：,.!?;:…）)]】》」』”’％%"
+NO_LINE_END = "（([【《「『“‘¥￥"
 
 
 @dataclass
@@ -44,18 +40,55 @@ def _esc(s: str) -> str:
     return s.replace("\\", "＼").replace("{", "｛").replace("}", "｝").replace("\n", " ")
 
 
-def _break(text: str) -> str:
-    """Two balanced lines for long subtitles, preferring a comma break."""
-    t = text.strip()
-    if len(t) <= 11:
-        return t
-    mid = len(t) / 2
-    commas = [i for i, ch in enumerate(t) if ch in "，,、；;：:！!？?" and 3 <= i < len(t) - 3]
-    if commas:
-        i = min(commas, key=lambda k: abs(k - mid))
-        return t[: i + 1] + "\n" + t[i + 1:]
-    i = int(round(mid))
-    return t[:i] + "\n" + t[i:]
+def _pages(text: str, keywords: list[str], size: int) -> list[tuple[int, int, str]]:
+    # libass measures the font against the ascender/descender box. Compare the glyph advances
+    # at its effective size and leave extra horizontal room for the keyword's brief scale-up.
+    f = font(round(size * 0.70), "black")
+    spans = [m.span() for kw in keywords if kw for m in re.finditer(re.escape(kw), text)]
+    spans += [m.span() for m in re.finditer(r"(?:[¥￥]\s*)?\d+(?:\.\d+)?\s*(?:元|块)?|[A-Za-z]+", text)]
+
+    @lru_cache(maxsize=None)
+    def width(first: int, last: int) -> float:
+        return f.getlength(text[first:last].strip())
+
+    spans = [(a, b) for a, b in spans if width(a, b) <= LINE_WIDTH]
+
+    def score(index: int) -> int:
+        before, after = text[index - 1], text[index]
+        if after in NO_LINE_START or before in NO_LINE_END or any(a < index < b for a, b in spans):
+            return 3
+        if before in "和与及":
+            return 2
+        return int(before not in NO_LINE_START and not before.isspace() and not after.isspace())
+
+    def line_split(first: int, last: int) -> int | None:
+        if width(first, last) <= LINE_WIDTH:
+            return last
+        fits = [i for i in range(first + 1, last)
+                if score(i) < 3 and width(first, i) <= LINE_WIDTH and width(i, last) <= LINE_WIDTH]
+        return min(fits, key=lambda i: (score(i), abs(width(first, i) - width(i, last))), default=None)
+
+    pages = []
+    start = 0
+    while start < len(text):
+        end = len(text)
+        split = line_split(start, end)
+        if split is None:
+            # Leave a readable phrase for the next page instead of filling both lines to their limit.
+            middle = start + (end - start) * 0.62
+            candidates = [(j, i) for j in range(start + 5, end - 4)
+                          if score(j) < 3 and (i := line_split(start, j)) is not None]
+            if candidates:
+                end, split = min(candidates, key=lambda p: (score(p[0]), abs(p[0] - middle)))
+            else:
+                # A line of punctuation or a long unbroken token still needs a finite safe width.
+                end = split = max(j for j in range(start + 1, end) if width(start, j) <= LINE_WIDTH)
+        page = text[start:split].strip()
+        if split < end:
+            page += "\n" + text[split:end].strip()
+        pages.append((start, end, page))
+        start = end
+    return pages
 
 
 def _keyword_mask(text: str, keywords: list[str]) -> list[bool]:
@@ -70,7 +103,7 @@ def _keyword_mask(text: str, keywords: list[str]) -> list[bool]:
     return mask
 
 
-def _char_times(text: str, words: list) -> list[tuple[float, float]] | None:
+def char_times(text: str, words: list) -> list[tuple[float, float]] | None:
     """Spread word timings over the display characters (punctuation gets zero length)."""
     if not words:
         return None
@@ -92,26 +125,25 @@ def _char_times(text: str, words: list) -> list[tuple[float, float]] | None:
     return out
 
 
-def _line_text(line: SubLine, style: str = "classic") -> str:
-    text = _break(line.text)
+def _line_text(line: SubLine, text: str, style: str, key: str) -> str:
     mask = _keyword_mask(text, line.keywords)
-    times = _char_times(text, line.words)
-    head = r"{\fad(110,140)\fscx88\fscy88\t(0,170,\fscx100\fscy100)}"
+    times = char_times(text, line.words)
+    head = r"{\fad(90,130)\blur0.7}"
     if style == "pop":
-        head = r"{\fad(65,110)\fscx72\fscy72\t(0,130,\fscx109\fscy109)\t(130,210,\fscx100\fscy100)}"
+        head = r"{\fad(65,105)\blur0.7}"
     elif style == "soft":
-        head = r"{\fad(210,230)}"
+        head = r"{\fad(160,190)\blur1}"
     parts = [head]
     if not times:
         for ch, is_kw in zip(text, mask):
             if ch == "\n":
                 parts.append(r"\N")
                 continue
-            parts.append(("{\\1c" + KEY + "}" if is_kw else "{\\1c" + WHITE + "}") + _esc(ch))
+            parts.append(("{\\1c" + key + "}" if is_kw else "{\\1c" + WHITE + "}") + _esc(ch))
         return "".join(parts)
     # karaoke: \kf durations are centiseconds counted from the event start
     cursor = line.start
-    prev_kw = False
+    pop = ""
     for ch, is_kw, (cs, ce) in zip(text, mask, times):
         if ch == "\n":
             parts.append(r"\N")
@@ -121,22 +153,22 @@ def _line_text(line: SubLine, style: str = "classic") -> str:
         tag = ""
         if gap >= 0.01:
             tag += f"{{\\k{round(gap * 100)}}}"
-        color = KEY if is_kw else WHITE
-        extra = ""
-        if is_kw and not prev_kw:  # keyword run starts: pop when it is spoken
+        if is_kw and not pop:
             rel = int(max(0.0, cs - line.start) * 1000)
-            extra = f"\\t({rel},{rel + 120},\\fscx114\\fscy114)\\t({rel + 120},{rel + 280},\\fscx100\\fscy100)"
-        elif prev_kw and not is_kw:  # run ended: stop the animation leaking into later text
-            extra = "\\fscx100\\fscy100"
-        tag += f"{{\\kf{max(1, round(dur * 100))}\\1c{color}{extra}}}"
+            peak = 110 if style == "pop" else 106
+            pop = f"\\t({rel},{rel + 95},\\fscx{peak}\\fscy{peak})\\t({rel + 95},{rel + 230},\\fscx100\\fscy100)"
+        elif not is_kw:
+            pop = ""
+        tag += f"{{\\kf{round(dur * 100)}\\1c{key if is_kw else WHITE}\\fscx100\\fscy100{pop}}}"
         parts.append(tag + _esc(ch))
         cursor = max(cursor, ce)
-        prev_kw = is_kw
     return "".join(parts)
 
 
-def build_ass(lines: list[SubLine], style: str = "classic") -> str:
-    size = {"pop": 78, "soft": 64}.get(style, 70)
+def build_ass(lines: list[SubLine], style: str = "classic", accent: tuple[int, int, int] = (239, 193, 133)) -> str:
+    size = {"pop": 96, "soft": 86}.get(style, 92)
+    r, g, b = accent
+    key = f"&H00{b:02X}{g:02X}{r:02X}&"
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -146,7 +178,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{ASS_FONT_FAMILY},{size},{WHITE},{DIM},{OUTLINE},&H8C000000&,0,0,0,0,100,100,2,0,1,5.5,3,2,{MARGIN_L},{MARGIN_R},{MARGIN_V},1
+Style: Sub,{ASS_FONT_FAMILY},{size},{WHITE},{DIM},{OUTLINE},&H70000000&,0,0,0,0,100,100,0,0,1,6,5,2,{MARGIN_L},{MARGIN_R},{MARGIN_V},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -155,5 +187,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     for ln in lines:
         if not ln.text.strip() or ln.end - ln.start < 0.2:
             continue
-        events.append(f"Dialogue: 0,{_ts(ln.start)},{_ts(ln.end)},Sub,,0,0,0,,{_line_text(ln, style)}")
+        text = re.sub(r"\s+", " ", ln.text.strip())
+        times = char_times(text, ln.words)
+        pages = _pages(text, ln.keywords, size)
+        start = ln.start
+        for first, last, page in pages:
+            if last == len(text):
+                end = ln.end
+            else:
+                cut = times[last][0] if times else ln.start + (ln.end - ln.start) * last / len(text)
+                end = min(ln.end, max(start + 0.2, cut))
+            if end > start:
+                words = [[text[i], *times[i]] for i in range(first, last)] if times else []
+                item = SubLine(start, end, page, words, ln.keywords)
+                events.append(f"Dialogue: 0,{_ts(start)},{_ts(end)},Sub,,0,0,0,,{_line_text(item, page, style, key)}")
+            start = end
     return head + "\n".join(events) + "\n"

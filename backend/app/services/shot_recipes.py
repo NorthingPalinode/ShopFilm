@@ -34,6 +34,7 @@ class Recipe:
     sfx_hint: str = ""
     min_shots: int = 0
     crop: bool = False        # product reference is used but only part of it is visible
+    angle: str = "平视"        # viewpoint in the first frame, independent of camera movement
 
 
 R = Recipe
@@ -45,13 +46,13 @@ MACRO_PUSH = R(
     "商品顶部的质感细节占满画面，焦点清晰",
     "大特写：只拍商品顶部最有质感的局部，这个局部放大到占满画面宽度的 85% 以上，商品下半部分出画，背景大面积虚化",
     "商品静置，镜头平稳推近并持续对焦表面，柔光勾勒细腻纹理",
-    "细节质感", hook=True, crop=True,
+    "细节质感", hook=True, crop=True, angle="斜俯拍 45°",
 )
 LIGHT_SWEEP = R(
     "light_sweep", "光影流动", ("process", "hero"), "product", "中近景", "固定机位",
     "商品静置，光斑缓缓扫过桌面和商品，镜头固定",
     "光斑停在商品一侧，商品轮廓被柔光勾亮",
-    "商品居中略偏下，旁边有窗光投下的光斑和树影",
+    "平视中景，商品置于画面右侧三分之一，左边保留有窗光和树影的桌面",
     "光斑和树影缓缓掠过完整的静置商品，镜头固定，柔和的高光勾亮轮廓",
     "成品主角",
 )
@@ -65,33 +66,33 @@ ORBIT = R(
 )
 HAND_PICKUP = R(
     "hand_pickup", "手入画拿起", ("hero", "process"), "product", "中近景", "固定机位",
-    "一只手从侧边入画，握住商品轻轻提离桌面，镜头固定",
+    "入画的手指轻触商品，随后自然合拢握住商品，轻轻提离桌面，镜头固定",
     "手握着商品停在画面中央，商品正面朝向镜头",
-    "商品居中放在桌面上，一侧留出手入画的空间",
+    "斜俯拍桌面，商品仍放在桌上，一只手从画面右边缘伸入，手指已轻触杯身或商品侧面，尚未提起",
     "手指自然屈曲并轻轻提起商品，商品外观保持不变，镜头固定，柔光映亮手和商品轮廓",
-    "手持展示", risk="mid", sfx_hint="玻璃杯轻轻离开木桌时的一声轻响",
+    "手持展示", risk="mid", sfx_hint="玻璃杯轻轻离开木桌时的一声轻响", angle="斜俯拍 45°",
 )
 INGREDIENT_MACRO = R(
     "ingredient_macro", "原料特写", ("process",), "none", "微距特写", "缓慢平移",
     "几片原料轻轻翻滚或滑开，错开停稳，镜头缓缓横移，光斑掠过原料纹理",
     "原料在柔光里静止，纹理清晰",
-    "只拍原料和桌面，不出现成品，原料铺在画面下半部",
+    "垂直俯拍，只拍原料与桌面，原料沿斜对角散落、充满前景；不出现成品与容器",
     "前景原料接连轻滚或滑动，逐渐停稳，微距镜头缓慢横移，扫过的柔光让纹理持续显现",
-    "原料来源", hook=True,
+    "原料来源", hook=True, angle="垂直俯拍",
 )
 PULL_BACK_OUTRO = R(
-    "pull_back_outro", "拉远留白收尾", ("outro",), "product", "中景", "缓慢拉远",
+    "pull_back_outro", "拉远留白收尾", ("outro",), "product", "环境全景", "缓慢拉远",
     "商品静置在画面下半部，镜头缓缓后拉，柔光下的桌面和窗边逐渐露出",
     "商品位于画面下半部，上方是干净的虚化背景",
-    "商品放在画面下半部，上方约 45% 是干净、少杂物的虚化背景",
+    "从桌面上方斜俯拍，桌缘与小店空间入画，商品完整放在画面下方、约占画面高度三分之一，上方约 45% 是干净柔和的留白",
     "完整商品保持静置，镜头匀速拉远并保留下方主体位置，上方显露干净柔和的背景",
-    "收尾留白",
+    "收尾留白", angle="斜俯拍 45°",
 )
 STILL_OUTRO = R(
-    "still_outro", "定格收尾", ("outro",), "product", "中景", "固定机位",
+    "still_outro", "定格收尾", ("outro",), "product", "环境全景", "固定机位",
     "商品静置在画面下半部，背景光斑和窗外树影轻轻晃动，镜头固定",
     "商品位于画面下半部，上方是干净的虚化背景",
-    "商品放在画面下半部，上方约 45% 是干净、少杂物的虚化背景",
+    "平视远拍，完整商品与桌面、墙面同框，商品位于画面下方、约占画面高度三分之一，上方约 45% 是干净柔和的留白",
     "完整商品静置，背景光影轻晃，镜头固定，上方留出干净柔和的背景",
     "收尾留白",
 )
@@ -109,15 +110,15 @@ MATCHA_WHISK = R(
     "matcha_whisk", "现刷抹茶", ("process",), "none", "微距特写", "缓慢推近",
     "手握竹制茶筅在米白色陶碗里轻快平稳地前后刷动翠绿抹茶液，碗面搅起细腻绵密的青绿抹茶泡沫和柔和涟漪",
     "翠绿绵密的抹茶微沫在午后阳光里闪烁光泽，手部与茶筅自然收势",
-    "商业饮品微距特写（不出现成品玻璃杯）：明亮午后阳光下的浅色石面吧台上放着一只温润米白陶碗，一只自然的手正握着传统竹制茶筅刷动鲜亮翠绿的抹茶液，表面浮起细腻翠绿奶泡般微沫，桌面有柔和树影光斑，背景咖啡馆自然虚化",
+    "从正上方紧拍米白陶碗里的鲜亮翠绿抹茶，圆碗边缘裁到画面边缘，一只手握传统竹制茶筅贴近液面，表面浮起细密微沫",
     "手握竹制茶筅在陶碗里轻快而平稳地前后刷动翠绿抹茶液，持续搅起细腻绵密的翠绿微沫和涟漪，镜头缓慢微推，桌面树影光斑轻晃，手部自然无畸形",
-    "现制工艺", hook=True, needs="matcha", sfx_hint="竹制茶筅轻快搅动抹茶液的沙沙细响",
+    "现制工艺", hook=True, needs="matcha", sfx_hint="竹制茶筅轻快搅动抹茶液的沙沙细响", angle="垂直俯拍",
 )
 BREW_EXTRACT = R(
     "brew_extract", "现萃浓香", ("process",), "none", "微距特写", "缓慢推近",
     "深琥珀色浓缩咖啡伴随绵密金色油脂从萃取口缓缓流出落入杯中，细腻气泡和油脂层逐渐丰盈",
     "浓缩咖啡表面覆着一层细腻明亮的金色油脂，光影通透",
-    "商业咖啡微距特写（不出现完整成品杯）：阳光咖啡馆吧台局部，深琥珀色浓缩咖啡正带着细腻金色油脂缓缓流出，侧逆光打亮液流与雾气，背景咖啡机与暖木色柔和虚化",
+    "商业咖啡微距特写：平视萃取口，机身和接液杯大部分出画。两道深琥珀色浓缩咖啡从萃取口流出，侧逆光打亮液流，背景柔和虚化",
     "浓醇的浓缩咖啡液伴随绵密金色油脂持续缓缓流出，液面轻轻泛起细泡，微距镜头平稳缓慢推近，柔光映亮液流光泽",
     "现制工艺", hook=True, needs="coffee", sfx_hint="浓缩咖啡萃取缓缓流出的细腻水流声",
 )
@@ -127,7 +128,7 @@ FRESH_PREP = R(
     "鲜果切面色泽饱满透亮，果肉纹理在日光下清晰可见",
     "鲜果微距特写（不出现成品杯）：浅木或浅石面台面上摆放着刚切开的新鲜水果片，果肉晶莹饱满挂着细小汁水，午后侧光和树影洒在桌面，背景清新虚化",
     "鲜果切面在柔光里微微闪耀，清透汁水顺着果肉边缘缓缓凝聚滑落，微距镜头平稳横移，光斑掠过果肉纹理",
-    "现制工艺", hook=True, needs="fruit", sfx_hint="鲜果清脆切面与轻微汁水声",
+    "现制工艺", hook=True, needs="fruit", sfx_hint="鲜果清脆切面与轻微汁水声", angle="斜俯拍 45°",
 )
 POUR_LAYER = R(
     "pour_layer", "注入分层", ("process",), "none", "特写", "缓慢推近",
@@ -135,15 +136,15 @@ POUR_LAYER = R(
     "鲜亮上层与冷白下层在杯中自然晕开漂亮的云雾渐变，细小气泡轻升",
     "商业饮品制作过程特写：阳光洒满的浅色石面吧台上，透明玻璃杯中盛着冰牛奶与大块透明冰块，画面右上方一只温润米白带嘴陶碗正倾斜着将浓郁上层饮品液淋在冰块上，液体顺着冰块渗入牛奶晕开云雾般的自然分层，背景咖啡馆虚化",
     "陶碗持续稳定地将鲜亮饮品液淋在透明冰块上，液体沿冰块流下并渗入冷牛奶中，自然晕染翻涌出浓郁美丽的云雾渐变分层并伴随细小气泡，镜头平稳微推，流动真实自然",
-    "分层过程", hook=True, needs="layered", sfx_hint="饮品缓缓淋过冰块倒入玻璃杯的清脆水流声",
+    "分层过程", hook=True, needs="layered", sfx_hint="饮品缓缓淋过冰块倒入玻璃杯的清脆水流声", angle="斜俯拍 45°",
 )
 BAR_HERO = R(
     "bar_hero", "吧台主角亮相", ("hero", "process"), "product", "中近景", "小幅弧线推近",
     "完整成品静置在咖啡馆吧台上，镜头从低角度平稳小幅弧线横移并轻推，前景虚化绿叶产生柔和视差，日光沿杯身流转",
     "商品完整居中立于吧台柔光中，轮廓与分层通透清晰",
-    "全新吧台视角英雄特写（不要照搬原图窗框和椅子）：低角度中近景，完整商品立于阳光洒满的浅米色咖啡馆吧台石面上，杯壁挂着清透细密水珠，午后阳光从侧后方打透杯身与冰块，前景一角虚化带过几片绿叶，背景是柔和虚化的意式咖啡机与暖木色小店空间",
+    "镜头贴近吧台台面向上仰拍，只让一份完整商品占画面大半高度。带出桌面边缘和柔和虚化的店内背景，侧逆光勾勒商品轮廓",
     "完整商品保持原样静置在吧台上，镜头从低角度平稳小幅弧线横移并轻推，前景虚化绿叶产生自然视差，温暖日光顺着杯身和冰块流动闪耀，背景咖啡馆柔和移动",
-    "成品主角",
+    "成品主角", angle="低角度仰拍",
 )
 WINDOW_HOLD = R(
     "window_hold", "窗边逆光手持", ("hero", "process"), "product", "中近景", "固定机位",
@@ -151,7 +152,41 @@ WINDOW_HOLD = R(
     "手自然端着完整商品停在窗光里，绿意与日光衬出清凉质感",
     "全新生活感手持构图（不要照搬原图桌面构图）：一只自然修长的手从画面左侧握住商品杯身中下段，将完整商品举起在明亮温暖的午后窗边，日光穿透玻璃与液体分层折射出晶莹光泽，背景是大面积柔和虚化的窗外绿叶与明媚阳光",
     "手部自然平稳地将商品微微抬高并小幅转动一点角度展示杯身，商品外观与分层保持完全一致，日光穿过玻璃和冰块闪耀高光，窗外虚化绿叶随微风轻晃，手指比例自然无畸形",
-    "手持体验", risk="mid", sfx_hint="玻璃杯轻拿时的清脆轻响",
+    "手持体验", risk="mid", sfx_hint="玻璃杯轻拿时的清脆轻响", angle="斜俯拍 45°",
+)
+
+BROWN_SUGAR_DRIP = R(
+    "brown_sugar_drip", "黑糖沿杯壁挂下", ("process",), "none", "微距特写", "固定机位",
+    "一滴浓稠黑糖浆沿杯内壁缓慢向下延展，其他糖纹保持原位",
+    "黑糖浆尾端稍长，内壁留下一道清晰的琥珀色糖纹",
+    "平视空透明杯内壁的局部微距，透过杯壁看见清晰的琥珀色糖纹，一滴较厚的糖浆正要往下走，杯口和杯底出画",
+    "固定微距只跟随一滴浓稠黑糖缓慢下滑，已有糖纹和杯壁保持静止，侧光勾勒糖浆的厚度",
+    "黑糖挂壁工艺", hook=True, needs="brown_sugar_tea",
+)
+PEARL_DROP = R(
+    "pearl_drop", "珍珠落入杯底", ("process",), "none", "特写", "固定机位",
+    "少量熟珍珠从边缘落入透明空杯，轻弹一下并在杯底停住",
+    "熟珍珠在杯底浅浅的糖液中停稳，杯形保持不变",
+    "垂直俯拍透明杯底，杯底只有浅浅的糖液和几颗熟珍珠，少量珍珠从画面边缘刚刚落下",
+    "少量完整的熟珍珠连续落下并停稳，不搅拌、不飞溅，杯子与机位保持固定",
+    "珍珠入杯工艺", hook=True, needs="pearl_tea", angle="垂直俯拍",
+)
+MILK_MARBLING = R(
+    "milk_marbling", "鲜奶注入形成大理石纹", ("process",), "none", "特写", "固定机位",
+    "一股细细的鲜奶注入挂有黑糖浆的透明杯，在接触黑糖的地方形成局部浅棕色大理石纹",
+    "奶白色液面稳定，杯壁保留自然的深色糖纹",
+    "从上方斜拍透明杯内一侧，杯缘从边缘入画。一股细白鲜奶已接触琥珀色黑糖浆，交界处出现浅棕色大理石纹，只见注奶过程和局部杯壁",
+    "一股细白鲜奶连续注入，只有液体局部交融形成大理石纹，杯子和镜头固定，鲜奶与黑糖浆保留各自的稠度",
+    "鲜奶晕染工艺", hook=True, needs="black_sugar_milk", angle="斜俯拍 45°",
+)
+MILK_TEA_ICE_DROP = R(
+    "milk_tea_ice_drop", "制作时冰块落杯", ("process",), "none", "特写", "固定机位",
+    "一块透明冰从杯口上方落入杯内，轻碰已有的冰块并停稳",
+    "一小叠透明冰块在空杯底停稳",
+    "垂直俯拍准备制作奶茶的透明杯，杯底已有少量冰块，一块透明冰悬在杯口上方，光穿过冰面",
+    "开场一块冰即落进正在备料的透明杯，轻碰杯底的冰块，全程只拍冰和杯口",
+    "冰块入杯工艺", risk="mid", hook=True, needs="iced_milk_tea", angle="垂直俯拍",
+    sfx_hint="一块冰落入杯内，轻碰冰块与杯壁",
 )
 
 ICE_DROP = R(
@@ -160,7 +195,7 @@ ICE_DROP = R(
     _SPLASH_END,
     f"{_RIM_FRAME}。同款冰块悬在液面正上方，尚未接触液面，液面仍平静",
     f"冰块开场即落入同一杯饮品，液花呈皇冠形升起后回落，液面归于平稳；茶汤稀薄清爽，奶饮绵密顺滑，按参考饮品保留对应稠度。{_SPLASH_LIGHT}",
-    "开场钩子", risk="mid", hook=True, needs="iced", sfx_hint="冰块落入这杯饮品时清脆的碰撞与液花声", crop=True,
+    "开场钩子", risk="mid", hook=True, needs="iced", sfx_hint="冰块落入这杯饮品时清脆的碰撞与液花声", crop=True, angle="斜俯拍 45°",
 )
 FRUIT_SPLASH = R(
     "fruit_splash", "果片落入饮品", ("process",), "product", "极近微距", "固定机位",
@@ -168,7 +203,7 @@ FRUIT_SPLASH = R(
     _SPLASH_END,
     f"{_RIM_FRAME}。对应的鲜果片悬在液面正上方，尚未接触液面，液面仍平静",
     f"果片开场即落入同一杯饮品，液花呈皇冠形升起后回落，液面归于平稳；保持饮品原有稠度，清茶稀薄爽利，绵密的果饮液滴更厚实。{_SPLASH_LIGHT}",
-    "开场钩子", risk="mid", hook=True, needs="fruit", sfx_hint="果片落入这杯饮品时轻快的液花声", crop=True,
+    "开场钩子", risk="mid", hook=True, needs="fruit", sfx_hint="果片落入这杯饮品时轻快的液花声", crop=True, angle="斜俯拍 45°",
 )
 SCENE_WINDOW = R(
     "scene_window", "窗边午后", ("process",), "none", "中景", "缓慢推近",
@@ -211,7 +246,7 @@ POWDER_FALL = R(
     "少量细粉继续掠过光束，台面上已积起一层薄粉",
     "深色台面的微距，画面上方侧光穿过刚开始下落的细粉，台面在画面下缘，只出现原料",
     "细粉持续缓缓筛下，落到深色台面累成一层薄粉，固定微距对准下落轨迹，侧光照亮粉末",
-    "原料来源", hook=True, needs="powder",
+    "原料来源", hook=True, needs="powder", angle="低角度仰拍",
 )
 STEAM_RISE = R(
     "steam_rise", "热气升腾", ("process", "hero"), "product", "特写", "固定机位",
@@ -227,7 +262,7 @@ GARNISH_DROP = R(
     "点缀安静地停在顶部，和照片里的位置一致",
     "大特写：只拍商品顶部，顶部占满画面宽度并位于画面下半部，上方留出点缀落下的空间",
     "点缀缓缓落在商品顶部，商品本体保持原样，镜头固定，柔光照亮点缀的落点",
-    "点缀细节", risk="mid", needs="garnish", crop=True,
+    "点缀细节", risk="mid", needs="garnish", crop=True, angle="斜俯拍 45°",
 )
 
 # ---------------------------------------------------------------- dessert / bakery pack
@@ -237,11 +272,12 @@ SUGAR_DUST = R(
     "糖粉薄薄地落在表面，纹理清晰",
     "大特写：只拍甜品表面，表面占满画面宽度，上方留出糖粉落下的空间",
     "糖粉缓缓飘落并覆盖表面，甜品本体形状保持不变，镜头固定，柔光照出细碎亮点",
-    "点缀细节", risk="mid", crop=True,
+    "点缀细节", risk="mid", crop=True, angle="斜俯拍 45°",
 )
 
 PACKS: dict[str, tuple[Recipe, ...]] = {
     "drink": (
+        BROWN_SUGAR_DRIP, PEARL_DROP, MILK_MARBLING, MILK_TEA_ICE_DROP,
         MATCHA_WHISK, BREW_EXTRACT, FRESH_PREP, POUR_LAYER, BAR_HERO, WINDOW_HOLD,
         ICE_DROP, FRUIT_SPLASH, LAYER_REVEAL, POWDER_FALL, CONDENSATION, MACRO_PUSH, STEAM_RISE,
         ICE_FLOAT, GARNISH_DROP, INGREDIENT_MACRO, SCENE_WINDOW, LIGHT_SWEEP,
@@ -254,9 +290,15 @@ PACKS: dict[str, tuple[Recipe, ...]] = {
 }
 BY_ID: dict[str, Recipe] = {r.id: r for pack in PACKS.values() for r in pack}
 DRINK_HOOKS = {ICE_DROP.id, FRUIT_SPLASH.id}
-CRAFT_HOOKS = {MATCHA_WHISK.id, BREW_EXTRACT.id, FRESH_PREP.id, POUR_LAYER.id}
+CRAFT_HOOKS = {
+    MATCHA_WHISK.id, BREW_EXTRACT.id, FRESH_PREP.id, POUR_LAYER.id,
+    BROWN_SUGAR_DRIP.id, PEARL_DROP.id, MILK_MARBLING.id, MILK_TEA_ICE_DROP.id,
+}
+PARTIAL_DRINKS = {POUR_LAYER.id, BROWN_SUGAR_DRIP.id, PEARL_DROP.id, MILK_MARBLING.id, MILK_TEA_ICE_DROP.id}
+HAND_SHOTS = {HAND_PICKUP.id, WINDOW_HOLD.id}
 RECIPE_SFX = {
     ICE_DROP.id: ("ice_clink", 0.3),
+    MILK_TEA_ICE_DROP.id: ("ice_clink", 0.3),
     FRUIT_SPLASH.id: ("splash", 0.3),
     POUR_LAYER.id: ("splash", 0.2),
     FRESH_PREP.id: ("splash", 0.3),
@@ -299,7 +341,7 @@ def fruit_detail(brief) -> str:
     for match in _FRUIT.finditer(features):
         if _NEGATED_FRUIT.search(features[:match.start()]):
             absent.add(_FRUIT_ALIASES.get(match[0], match[0]))
-        elif not features[match.end():].startswith(("色", "香味", "香精")):
+        elif not features[match.end():].startswith(("色", "黄色", "红色", "香味", "香精")):
             visible.append(match[0])
     named_fruit = next((m[0] for m in _FRUIT.finditer(named)
                         if _FRUIT_ALIASES.get(m[0], m[0]) not in absent
@@ -339,8 +381,18 @@ def powder_detail(brief) -> str:
                  if not absent and word not in excluded), "")
 
 
-def pack_for(brief) -> str:
+def is_milk_tea(brief) -> bool:
     text = f"{getattr(brief, 'category', '')}{getattr(brief, 'name', '')}"
+    return bool(re.search(r"奶茶|鲜奶茶|珍珠.{0,4}(?:奶|乳)|(?:奶|乳).{0,4}珍珠|波霸奶|黑糖鲜奶", text))
+
+
+def pack_for(brief) -> str:
+    name = getattr(brief, "name", "") or ""
+    text = f"{getattr(brief, 'category', '')}{name}"
+    if any(w in name for w in _DESSERT_WORDS):
+        return "dessert"
+    if is_milk_tea(brief):
+        return "drink"
     if any(w in text for w in _DESSERT_WORDS):
         return "dessert"
     if any(w in text for w in _DRINK_WORDS):
@@ -351,7 +403,7 @@ def pack_for(brief) -> str:
 def _has_ice(brief) -> bool:
     features = getattr(brief, "visual_features", "") or ""
     name = getattr(brief, "name", "") or ""
-    if any(word in features for word in ("去冰", "无冰", "没有冰", "不含冰")):
+    if re.search(r"去冰|无冰|(?:没(?:有)?|不)(?:加|含|放|见)?冰", features):
         return False
     return "冰块" in features or ("冰" in name and "冰沙" not in name)
 
@@ -384,6 +436,15 @@ def _traits(brief) -> set[str]:
         or ("拿铁" in all_text and "抹茶" not in all_text and "红茶" not in all_text)
     ):
         t.add("coffee")
+    if is_milk_tea(brief):
+        if any(word in name + ingredients for word in ("珍珠", "波霸", "粉圆")):
+            t.add("pearl_tea")
+        if "黑糖" in name + ingredients:
+            t.add("brown_sugar_tea")
+            if any(word in name + ingredients for word in ("鲜奶", "牛奶")):
+                t.add("black_sugar_milk")
+        if _has_ice(brief):
+            t.add("iced_milk_tea")
     return t
 
 
@@ -413,12 +474,14 @@ def menu_text(recipes: list[Recipe]) -> str:
         tag = "（优先用于第 1 镜）" if r.id in CRAFT_HOOKS else ("（适合开场）" if r.hook else "")
         if r.risk != "low":
             tag += "（较难）"
-        lines.append(f"- {r.id}｜{r.name}{mode_tag}{tag}｜信息任务：{r.job}｜可用于 {roles}｜{r.scale}·{r.camera}｜{r.action}")
+        lines.append(f"- {r.id}｜{r.name}{mode_tag}{tag}｜信息任务：{r.job}｜可用于 {roles}｜{r.scale}·{r.angle}·{r.camera}｜{r.action}")
     return "\n".join(lines)
 
 
 def drink_plan(recipes: list[Recipe], count: int, preferred: list[str] | None = None) -> list[Recipe]:
     """Story-driven commercial arc: craft/process (non-product) first -> faithful product hero/lifestyle -> clean outro."""
+    if not any("hero" in r.roles for r in recipes):
+        recipes = [*recipes, LIGHT_SWEEP, STILL_OUTRO]
     preferred = preferred or [""] * count
     process = [r for r in recipes if "process" in r.roles] or list(recipes)
     used: list[Recipe] = []
@@ -443,6 +506,7 @@ def drink_plan(recipes: list[Recipe], count: int, preferred: list[str] | None = 
 
     # 1) Opening hook: prefer non-product craft/ingredient shots so the film opens like a real commercial, not a static photo
     opening_priorities = (
+        BROWN_SUGAR_DRIP.id, PEARL_DROP.id, MILK_TEA_ICE_DROP.id,
         preferred[0] if preferred[0] in CRAFT_HOOKS else "",
         MATCHA_WHISK.id, BREW_EXTRACT.id, FRESH_PREP.id,
         POUR_LAYER.id, POWDER_FALL.id, INGREDIENT_MACRO.id,
@@ -454,7 +518,8 @@ def drink_plan(recipes: list[Recipe], count: int, preferred: list[str] | None = 
     # 2) Hero & Outro: reserve distinct product shots with fresh café framing
     if count >= 5 and any(r.id == WINDOW_HOLD.id for r in heroes_pool) and any(r.id == BAR_HERO.id for r in process):
         # 5-shot commercial arc: craft -> process -> bar_hero -> window_hold -> pull_back_outro
-        hero = pick(heroes_pool, (WINDOW_HOLD.id, BAR_HERO.id, LIGHT_SWEEP.id))
+        hand = HAND_PICKUP if preferred[-2] == HAND_PICKUP.id or opening.id == BROWN_SUGAR_DRIP.id else WINDOW_HOLD
+        hero = pick(heroes_pool, (hand.id, BAR_HERO.id, LIGHT_SWEEP.id))
     else:
         hero = pick(heroes_pool, (preferred[-2], BAR_HERO.id, LIGHT_SWEEP.id, ORBIT.id))
     outro = pick(outros_pool, (preferred[-1], PULL_BACK_OUTRO.id, STILL_OUTRO.id))
@@ -463,6 +528,7 @@ def drink_plan(recipes: list[Recipe], count: int, preferred: list[str] | None = 
     feature = None
     if count >= 4:
         feature_priorities = (
+            MILK_MARBLING.id, PEARL_DROP.id, MILK_TEA_ICE_DROP.id,
             POUR_LAYER.id, FRESH_PREP.id, INGREDIENT_MACRO.id, POWDER_FALL.id,
             LAYER_REVEAL.id, ICE_FLOAT.id, CONDENSATION.id,
         )
@@ -476,10 +542,70 @@ def drink_plan(recipes: list[Recipe], count: int, preferred: list[str] | None = 
         extras.append(pick(
             details,
             (preferred[index], BAR_HERO.id, SCENE_WINDOW.id, WINDOW_HOLD.id, HAND_PICKUP.id,
-             INGREDIENT_MACRO.id, CONDENSATION.id, MACRO_PUSH.id, POWDER_FALL.id, GARNISH_DROP.id),
+             PEARL_DROP.id, MILK_TEA_ICE_DROP.id, INGREDIENT_MACRO.id, CONDENSATION.id,
+             MACRO_PUSH.id, POWDER_FALL.id, GARNISH_DROP.id),
             prefer_safe=any(r.risk != "low" for r in used),
         ))
-    return [opening, *([feature] if feature else []), *extras, hero, outro]
+    plan = [opening, *([feature] if feature else []), *extras, hero, outro]
+    return ensure_variety(plan, recipes, ["process"] * (count - 2) + ["hero", "outro"])
+
+
+def framing(recipe: Recipe) -> tuple[str, str]:
+    """Compare shot sizes by the amount in frame, grouping synonymous labels."""
+    scale = recipe.scale
+    if "微距" in scale:
+        scale = "微距"
+    elif "中" in scale:
+        scale = "中景"
+    elif "全" in scale:
+        scale = "全景"
+    else:
+        scale = "特写"
+    return scale, recipe.angle
+
+
+def alternate_angle(recipe: Recipe | None, neighbors: list[Recipe]) -> str:
+    scale, angle = framing(recipe) if recipe else ("", "平视")
+    blocked = {other.angle for other in neighbors if framing(other)[0] == scale} | {angle}
+    options = ("平视", "斜俯拍 45°", "低角度仰拍", "垂直俯拍")
+    return next((option for option in options if option not in blocked), "平视侧拍")
+
+
+def is_ingredient_or_craft(recipe: Recipe) -> bool:
+    return recipe.ref_mode == "none" and recipe.id != SCENE_WINDOW.id
+
+
+def ensure_variety(plan: list[Recipe], recipes: list[Recipe], roles: list[str]) -> list[Recipe]:
+    """Keep the preferred sequence wherever it can meet the coverage rules."""
+    if len(plan) < 3:
+        return plan
+    pools = [[recipe for recipe in recipes if role in recipe.roles] or [preferred]
+             for role, preferred in zip(roles, plan)]
+    needs_craft = any(role == "process" and any(map(is_ingredient_or_craft, pool))
+                      for role, pool in zip(roles, pools))
+
+    def complete(chosen: list[Recipe], scales: set[str], has_craft: bool, risky: bool) -> list[Recipe] | None:
+        i = len(chosen)
+        if i == len(plan):
+            return chosen if len(scales) >= 3 and (has_craft or not needs_craft) else None
+        if len(scales) + len(plan) - i < 3:
+            return None
+        previous = framing(chosen[-1]) if chosen else None
+        candidates = sorted(pools[i], key=lambda r: (r != plan[i], r in chosen, framing(r)[0] in scales))
+        for recipe in candidates:
+            signature = framing(recipe)
+            if signature == previous or (risky and recipe.risk != "low"):
+                continue
+            result = complete(
+                [*chosen, recipe], scales | {signature[0]},
+                has_craft or (roles[i] == "process" and is_ingredient_or_craft(recipe)),
+                risky or recipe.risk != "low",
+            )
+            if result is not None:
+                return result
+        return None
+
+    return complete([], set(), False, False) or plan
 
 
 def bind(shot: dict, recipe: Recipe) -> None:
@@ -493,8 +619,12 @@ def apply(shots: list[dict], recipes: list[Recipe]) -> None:
     The LLM's narration, subtitle and scene description are kept; the motion is the recipe's, so every
     shot uses an action that keeps the product intact and that video models render reliably.
     """
+    if not recipes:
+        return
     allowed = {r.id: r for r in recipes}
     used: set[str] = set()
+    plan = []
+    roles = []
     for s in shots:
         role = s.get("shot_type") or "process"
         r = allowed.get((s.get("recipe") or "").strip())
@@ -507,9 +637,12 @@ def apply(shots: list[dict], recipes: list[Recipe]) -> None:
             )
         if not r:
             s["recipe"] = ""
-            continue
+            r = recipes[0]
         used.add(r.id)
-        bind(s, r)
+        plan.append(r)
+        roles.append(role)
+    for shot, recipe in zip(shots, ensure_variety(plan, recipes, roles)):
+        bind(shot, recipe)
 
 
 def get(recipe_id: str | None) -> Recipe | None:

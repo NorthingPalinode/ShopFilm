@@ -1,13 +1,14 @@
-"""Single source of truth for on-screen text: one transparent 1080x1920 PNG per shot.
-
-The same PNG is shown over the preview player and burned into the export.
-Layout keeps clear of platform UI: right 15% and bottom 18% are avoided.
-"""
+"""Pillow artwork for shot previews and the shared preview/export compositor."""
 from __future__ import annotations
 
+import json
+import re
+from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageColor, ImageDraw, ImageFilter
+from PIL.PngImagePlugin import PngInfo
 
 from ..config import STORAGE_DIR
 from .fonts import balanced_wrap, font, wrap_text
@@ -20,7 +21,64 @@ LEFT = 64
 BROWN = (74, 50, 34)
 OAT = (239, 231, 221)
 CREAM = (250, 248, 245)
-OVERLAY_VERSION = 5
+OVERLAY_VERSION = 7
+INK = (32, 22, 18)
+IVORY = (255, 248, 230)
+
+
+@dataclass(frozen=True)
+class Layer:
+    path: Path
+    box: tuple[int, int, int, int]  # left, top, width, height in 1080×1920 design coordinates
+    start: float = 0.0
+    end: float | None = None
+    rise: int = 38
+    intro_scale: float = 1.0
+
+
+def blend(a: tuple, b: tuple, t: float) -> tuple:
+    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def brand_palette(color: str) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    brand = ImageColor.getrgb(color) if re.fullmatch(r"#[0-9a-fA-F]{6}", color or "") else (90, 55, 38)
+    return brand, blend(brand, IVORY, 0.60)
+
+
+def fit_lines(text: str, size: int, width: int, rows: int, weight: str = "black"):
+    """Fit the supplied copy without clipping, including for long shop and product names."""
+    for pt in range(size, 11, -2):
+        f = font(pt, weight)
+        lines = wrap_text(text, f, width)
+        if len(lines) <= rows:
+            return f, lines
+    return f, lines
+
+
+def save_image(path: Path, img: Image.Image, metadata: dict | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    info = PngInfo()
+    for key, value in (metadata or {}).items():
+        info.add_itxt(key, json.dumps(value, ensure_ascii=False))
+    tmp = path.with_suffix(f".{uuid4().hex}.part.png")
+    try:
+        img.save(tmp, pnginfo=info)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def read_metadata(path: Path, key: str) -> dict:
+    with Image.open(path) as img:
+        return json.loads(img.info.get(key, "{}"))
+
+
+def artwork_layer(image: Image.Image, kind: str, key: str, at: tuple[int, int], start: float,
+                  end: float | None = None, rise: int = 38, intro_scale: float = 1.0) -> Layer:
+    path = STORAGE_DIR / "overlays" / f"{kind}_{key}.png"
+    if not path.exists():
+        save_image(path, image)
+    return Layer(path, (*at, *image.size), start, end, rise, intro_scale)
 
 
 def _theme_for(name: str, category: str = "") -> dict:
@@ -78,6 +136,10 @@ def _theme_for(name: str, category: str = "") -> dict:
     }
 
 
+def launch_label(brief) -> bool:
+    return bool(re.search(r"刚上新|全新上市|新品|新上市|上新", getattr(brief, "raw_prompt", "") or ""))
+
+
 def overlay_inputs(shot, brief, is_last: bool) -> dict:
     points = [p.strip() for p in (getattr(brief, "selling_points", None) or []) if isinstance(p, str) and 2 <= len(p.strip()) <= 8][:3]
     return {
@@ -89,6 +151,7 @@ def overlay_inputs(shot, brief, is_last: bool) -> dict:
         "category": getattr(brief, "category", "") if brief else "",
         "price": brief.price_text if brief else "",
         "promo": brief.promo_text if brief else "",
+        "new": launch_label(brief),
         "shop": brief.shop_name if brief else "",
         "points": points,
     }
@@ -108,9 +171,83 @@ def ensure_overlay(shot, brief, is_last: bool, with_subtitle: bool = True, *, ba
         inputs["badge"] = badge
     path = overlay_path(shot.id, inputs)
     if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        render_overlay(inputs).save(path)
+        save_image(path, render_overlay(inputs), {"film": {
+            key: inputs[key] for key in ("name", "price", "promo", "badge", "outro", "new")
+        }})
     return path
+
+
+def hook_layers(facts: dict, color: str, end: float) -> list[Layer]:
+    brand, accent = brand_palette(color)
+    name = facts["name"].strip()
+    promo = (facts.get("promo") or "").strip()
+    label = promo or ("新品上市" if facts.get("new") else "")
+    if facts.get("new") and promo and "新品" not in promo:
+        label = f"新品 · {promo}"
+
+    shade = Image.new("RGBA", (W, 630), blend(brand, INK, 0.82))
+    # Fade through the top third while leaving the product's central and lower detail clear.
+    ramp = Image.new("L", (1, 7))
+    ramp.putdata([122, 180, 195, 168, 95, 32, 0])
+    shade.putalpha(ramp.resize(shade.size, Image.Resampling.BICUBIC))
+    layers = [artwork_layer(shade, "hook_shade", short_hash(OVERLAY_VERSION, color), (0, 0),
+                            0.0, end, rise=0)]
+
+    title_width = 984
+    f, lines = fit_lines(name, 142 if len(name) <= 6 else 126, title_width - 42, 2)
+    line_height = f.size + 4
+    title_top = 156
+    img = Image.new("RGBA", (title_width, line_height * len(lines) + 28))
+    shadow = Image.new("RGBA", img.size)
+    shadow_draw, title_draw = ImageDraw.Draw(shadow), ImageDraw.Draw(img)
+    for index, line in enumerate(lines):
+        y = 9 + index * line_height
+        shadow_draw.text((title_width // 2, y + 6), line, font=f, fill=(19, 12, 9, 180),
+                         anchor="mt", stroke_width=4)
+        title_draw.text((title_width // 2, y), line, font=f, fill=IVORY, anchor="mt")
+    shadow = shadow.filter(ImageFilter.GaussianBlur(8))
+    shadow.alpha_composite(img)
+    layers.append(artwork_layer(shadow, "hook_title", short_hash(OVERLAY_VERSION, name),
+                                ((W - title_width) // 2, title_top), 0.03, end, rise=42, intro_scale=0.94))
+
+    if label:
+        label_f, labels = fit_lines(label, 44, 740, 1, "bold")
+        width = round(label_f.getlength(labels[0])) + 100
+        pill = Image.new("RGBA", (width, 104))
+        _shadowed(pill, (14, 8, width - 15, 80), 36, accent, shadow_alpha=140, blur=11, offset=7)
+        ImageDraw.Draw(pill).text((width // 2, 44), labels[0], font=label_f, fill=INK, anchor="mm")
+        layers.append(artwork_layer(pill, "hook_promo", short_hash(OVERLAY_VERSION, label, color),
+                                    ((W - width) // 2, title_top + img.height + 9), 0.20, end,
+                                    rise=35, intro_scale=0.72))
+    return layers
+
+
+def price_layer(price: str, promo: str, color: str, start: float, end: float) -> Layer:
+    brand, accent = brand_palette(color)
+    num = re.fullmatch(r"\s*(?:[¥￥]\s*)?(\d+(?:\.\d+)?)\s*(?:元)?\s*", price)
+    value = num[1] if num else (price or promo)
+    suffix = promo if price else ""
+    f, lines = fit_lines(value, 134 if num else 74, 342 if num else 414, 1)
+    pf, labels = fit_lines(suffix, 40, 414, 1, "bold")
+    price_text = lines[0]
+    num_w = round(f.getlength(price_text)) + (65 if num else 0)
+    label_w = round(pf.getlength(labels[0])) if suffix else 0
+    width = max(252, num_w, label_w) + 66
+    height = 186 + (77 if suffix else 0)
+    img = Image.new("RGBA", (width + 28, height + 36))
+    body = blend(brand, INK, 0.68)
+    _shadowed(img, (14, 12, width + 14, height + 12), 34, body,
+              shadow_alpha=125, blur=9, offset=9, outline=accent, outline_width=2)
+    d = ImageDraw.Draw(img)
+    if num:
+        d.text((44, 147), "¥", font=font(62, "bold"), fill=accent, anchor="ls")
+    d.text((108 if num else 45, 147), price_text, font=f, fill=IVORY, anchor="ls")
+    if suffix:
+        d.rounded_rectangle((15, 185, width + 13, height + 11), radius=31, fill=accent)
+        d.rectangle((15, 185, width + 13, 213), fill=accent)
+        d.text((45, 225), labels[0], font=pf, fill=INK, anchor="lm")
+    key = short_hash(OVERLAY_VERSION, price, promo, color)
+    return artwork_layer(img, "offer", key, (58, 171), start, end, rise=50)
 
 
 def _shadowed(img: Image.Image, box, radius, fill, shadow_alpha=60, blur=18, offset=8,

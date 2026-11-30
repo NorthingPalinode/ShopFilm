@@ -32,7 +32,7 @@ export function StyleBibleButton({ style }: { style: StyleBible }) {
         <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-[360px] max-w-[90vw] rounded-2xl border border-border-warm bg-surface p-4 shadow-xl">
           <div className="mb-3 flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-[13.5px] font-semibold text-coffee">
-              <BookOpen className="size-4 text-coffee" /> Style Bible · 风格规范
+              <BookOpen className="size-4 text-coffee" /> 风格规范
             </span>
             <button
               type="button"
@@ -49,7 +49,6 @@ export function StyleBibleButton({ style }: { style: StyleBible }) {
               <dt className="w-12 shrink-0 text-muted">配色</dt>
               <dd className="flex flex-wrap items-center gap-2">
                 <Palette colors={style.palette} size={15} />
-                <span className="font-mono text-[11px] text-muted">{style.palette.join(" · ")}</span>
               </dd>
             </div>
             <div className="flex items-start gap-3">

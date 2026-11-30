@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import clsx from "clsx";
 import { ArrowRight, Clapperboard, Film, Music, Palette as PaletteIcon, Type, X } from "lucide-react";
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { api } from "../lib/api";
@@ -32,7 +33,7 @@ export function TemplatePreview({ template, headingId, dialog = false, children 
       </div>
       {children}
     </div>
-    <figure className="template-preview-cover">
+    <figure className={clsx("template-preview-cover", dialog && "min-[651px]:mt-10")}>
       {template.cover_url
         ? <img src={template.cover_url} alt={`${template.title}封面`} />
         : <Film className="size-8 text-muted" aria-label="暂无封面" />}
@@ -64,7 +65,9 @@ export function TemplatePreviewDialog({ template, onDismiss, onUse }: {
   }, []);
 
   return <dialog ref={ref} className="template-dialog" aria-labelledby={headingId} onClose={onDismiss}>
-    <button type="button" className="template-dialog-close" aria-label="关闭模板详情" onClick={() => ref.current?.close()}><X className="size-5" /></button>
+    <button type="button" className="template-dialog-close z-10" aria-label="关闭模板详情" onClick={() => ref.current?.close()}>
+      <X aria-hidden="true" className="size-5" />
+    </button>
     <TemplatePreview template={template} headingId={headingId} dialog>
       <Button type="button" icon={<ArrowRight className="size-4" />} onClick={() => {
         ref.current?.close();

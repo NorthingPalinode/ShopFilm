@@ -2,6 +2,7 @@
 *.pdf
 ShopFilm_AI_项目设计文档*.md
 GitHub技术调研与体验升级报告*.md
+竞品分析报告*.md
 视觉参考.png
 测试案例图*
 
@@ -24,3 +25,8 @@ Thumbs.db
 
 # --- UI drafts
 .ui-preview/
+
+# --- Review artifacts & local tool state
+.review/
+frontend/.ui/
+*.tsbuildinfo

@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageOps
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..config import STORAGE_DIR
+from ..config import MAX_SHOT_SECONDS, MIN_SHOT_SECONDS, STORAGE_DIR
 from ..db import session_scope
 from ..models import CreativeBrief, ExportJob, GenerationTask, MediaAsset, Project, ProductBrief, Shot, iso, new_id, now
 from . import director, journal, model_registry, shop, shot_recipes, templates
@@ -19,7 +19,7 @@ from .bootstrap_assets import DEMO_DIR
 from .media import abs_path, fit_cover, register_asset, short_hash
 from .providers import get_tts_provider, get_video_provider
 from .providers.image import IMAGE_TEXT_REJECTION, image_request_id, image_text_rejected
-from .render import FPS, MAX_TOTAL, MIN_TOTAL, VOICE_LEAD, VOICE_TAIL
+from .render import FPS, MAX_TEMPO, MAX_TOTAL, MIN_TOTAL, VOICE_LEAD, VOICE_TAIL
 from .worker import active_video_asset, cached_voice, keyframe_hash, new_seed, save_voice, synthesize_voice, video_too_short, voice_tag, worker
 
 EDITABLE_SHOT_FIELDS = {
@@ -328,6 +328,11 @@ async def generate_storyboard(db: Session, p: Project, shot_count: int | None = 
                                                                    sound_only=p.sound_only)
     else:
         items, set_zh = await director.generate_storyboard(p.brief, concept, count, has_photo, max_duration, sound_only=p.sound_only)
+    if p.sound_only:
+        roles = [item["shot_type"] for item in items]
+        lengths = templates.shot_durations(max(max_duration, MIN_SHOT_SECONDS * len(items)), roles, False)
+        for item, length in zip(items, lengths):
+            item["duration_sec"] = length
     # shared set/props line: every keyframe and video prompt reuses it so shots look like one continuous scene
     concept.style_bible = {**(concept.style_bible or {}), "set": set_zh}
     for s in existing:
@@ -443,12 +448,9 @@ def apply_sound_only_timing(db: Session, p: Project) -> None:
     shots = project_shots(db, p)
     if not shots:
         return
-    roles = [shot.shot_type for shot in shots]
-    opening = shots[0]
-    short = "hero" in roles and shot_recipes.allows_short_opening(opening.recipe, opening.order_index, opening.ref_mode)
     card = shop.CARD_SECONDS if shop.active_card() else 0
-    total = max(templates.SOUND_ONLY_DURATION - card, 3 * len(shots) - int(short))
-    for shot, duration in zip(shots, templates.shot_durations(total, roles, short)):
+    total = max(templates.SOUND_ONLY_DURATION - card, MIN_SHOT_SECONDS * len(shots))
+    for shot, duration in zip(shots, templates.shot_durations(total, [shot.shot_type for shot in shots], False)):
         shot.duration_sec = duration
         shot.voice_duration_sec = None
 
@@ -459,16 +461,25 @@ async def prepare_voice(db: Session, p: Project, *, expand: bool = False) -> dic
     if not shots:
         raise HTTPException(400, "还没有分镜")
     if p.sound_only:
-        total = sum(shot.duration_sec for shot in shots) + (shop.CARD_SECONDS if shop.active_card() else 0)
+        total = sum(shot.timeline_duration for shot in shots) + (shop.CARD_SECONDS if shop.active_card() else 0)
         return {"changed": [], "expanded": [], "total_duration": total, "retake": []}
     pid = p.id
-    version = p.updated_at.replace(tzinfo=None)
     brief = p.brief
     provider = get_tts_provider(p.voice_key, p.voice_style, p.speech_rate)
     ids = [s.id for s in shots]
     original = [s.narration_text.strip() for s in shots]
     texts = original
     card = shop.CARD_SECONDS if shop.active_card() else 0
+
+    def voice_inputs(project, rows, end_card_seconds):
+        return (
+            project.sound_only, project.voice_key, project.voice_style, project.speech_rate, end_card_seconds,
+            [(s.id, s.narration_text, s.duration_sec, s.recipe, s.order_index, s.ref_mode, s.shot_type,
+              (s.title, s.visual_description_zh) if expand else None) for s in rows],
+            director.brief_dict(project.brief) if expand else None,
+        )
+
+    inputs = voice_inputs(p, shots, card)
     cap = int(MAX_TOTAL) - card
     if expand and not any(texts):
         raise HTTPException(422, "请先为分镜填写口播，再扩充文案")
@@ -480,15 +491,18 @@ async def prepare_voice(db: Session, p: Project, *, expand: bool = False) -> dic
 
     opening = shots[0]
     short = opening.duration_sec == 2 and shot_recipes.allows_short_opening(opening.recipe, opening.order_index, opening.ref_mode)
-    hero = next((i for i, shot in enumerate(shots) if shot.shot_type == "hero"), None)
+    longest_voice = (MAX_SHOT_SECONDS - VOICE_LEAD - VOICE_TAIL) * MAX_TEMPO
 
     def durations(audio):
-        lengths = [math.ceil((clip.duration + VOICE_LEAD + VOICE_TAIL) * FPS) / FPS
-                   if clip.path else shot.duration_sec for shot, clip in zip(shots, audio)]
-        if short and hero is not None:
-            lengths[0] = max(2, lengths[0])
-            lengths[hero] = max(lengths[hero], min(shots[hero].duration_sec, cap - sum(lengths) + lengths[hero]))
-        return lengths
+        result = []
+        for shot, clip in zip(shots, audio):
+            length = math.ceil((clip.duration + VOICE_LEAD + VOICE_TAIL) * FPS) / FPS if clip.path else shot.duration_sec
+            result.append(min(MAX_SHOT_SECONDS, max(MIN_SHOT_SECONDS, length)))
+        return result
+
+    too_long = [str(i) for i, clip in enumerate(clips, 1) if clip.path and clip.duration > longest_voice + 1e-6]
+    if too_long:
+        raise HTTPException(422, f"镜头 {'、'.join(too_long)} 的口播无法在 5 秒内完整播放，请缩短对应文案")
 
     timing = durations(clips)
     target = director.narration_target(len(shots), cap)
@@ -506,7 +520,8 @@ async def prepare_voice(db: Session, p: Project, *, expand: bool = False) -> dic
         for i in sorted(range(len(shots)), key=lengths.__getitem__):
             if (short and i == 0) or not texts[i] or not remaining or lengths[i] >= suggested - 1:
                 continue
-            desired = min(suggested + int(deficit > 0), lengths[i] + remaining, director.NARRATION_LIMIT - 4)
+            shot_room = int((MAX_SHOT_SECONDS - timing[i]) * chars_per_second)
+            desired = min(suggested + int(deficit > 0), lengths[i] + min(remaining, shot_room), director.NARRATION_LIMIT - 4)
             if desired <= lengths[i]:
                 continue
             shot = shots[i]
@@ -526,26 +541,24 @@ async def prepare_voice(db: Session, p: Project, *, expand: bool = False) -> dic
             break
         updated = await synthesize_voice(pid, provider, revised)
         updated_timing = durations(updated)
-        if not sum(timing) < sum(updated_timing) <= cap + 1e-6:
+        if (sum(updated_timing) > cap + 1e-6
+                or any(clip.path and clip.duration > longest_voice + 1e-6 for clip in updated)):
             break
         reuse_audio = False
         texts, clips, timing = revised, updated, updated_timing
 
-    if short and hero is not None:
-        timing[hero] += max(0, MIN_TOTAL - card - sum(timing))
-    elif sum(timing) + card < MIN_TOTAL:
+    if sum(timing) + card < MIN_TOTAL:
         # Give concise commercial copy natural visual breathing room (up to 5s/shot) instead of forcing filler words.
         deficit = MIN_TOTAL - card - sum(timing)
         for i in range(len(timing) - 1, -1, -1):
             if deficit <= 1e-6:
                 break
-            room = max(0.0, 5.0 - timing[i])
-            add = min(room, deficit)
-            if add > 0:
-                timing[i] = math.ceil((timing[i] + add) * FPS) / FPS
-                deficit -= add
+            room = MAX_SHOT_SECONDS - timing[i]
+            add = min(room, math.ceil(round(deficit * FPS, 6)) / FPS)
+            timing[i] += add
+            deficit -= add
     total = round(sum(timing), 6) + card
-    if expand and not MIN_TOTAL <= total <= MAX_TOTAL:
+    if total > MAX_TOTAL or (expand and total < MIN_TOTAL):
         action = "补充有用的商品细节后重试" if total < MIN_TOTAL else "精简口播后重试"
         raise HTTPException(422, f"试配后成片约 {total:.1f} 秒，请{action}，使成片达到 15–30 秒")
 
@@ -553,7 +566,8 @@ async def prepare_voice(db: Session, p: Project, *, expand: bool = False) -> dic
     p = get_project(db, pid)
     current_shots = project_shots(db, p)
     current_voice = get_tts_provider(p.voice_key, p.voice_style, p.speech_rate)
-    if p.updated_at.replace(tzinfo=None) != version or [s.id for s in current_shots] != ids or current_voice.cache_key != provider.cache_key:
+    current_card = shop.CARD_SECONDS if shop.active_card() else 0
+    if voice_inputs(p, current_shots, current_card) != inputs or current_voice.cache_key != provider.cache_key:
         raise HTTPException(409, "分镜或配音设置在试配时已更新，请重新配音")
     expanded, changed = [], []
     for i, (shot, text, clip, length) in enumerate(zip(current_shots, texts, clips, timing), start=1):
@@ -571,7 +585,7 @@ async def prepare_voice(db: Session, p: Project, *, expand: bool = False) -> dic
     if expanded or changed or not reuse_audio:
         summary = f"已扩充镜头 {'、'.join(map(str, expanded))} 的口播，" if expanded else ""
         durs = " / ".join(f"{d:.2f}" for d in timing)
-        journal.log(db, pid, 3, "voice", f"{summary}按「{provider.model}」的实测配音安排画面：{durs} 秒。")
+        journal.log(db, pid, 3, "voice", f"{summary}先录好配音，再按真实语速安排每个镜头的时长：{durs} 秒。")
         touch(p)
     db.flush()
     return {"changed": changed, "expanded": expanded, "total_duration": total,
@@ -582,7 +596,7 @@ async def ensure_voice_timing(db: Session, p: Project, *, for_video: bool = Fals
     shots = project_shots(db, p)
     if p.sound_only:
         if for_video:
-            total = sum(s.duration_sec for s in shots) + (shop.CARD_SECONDS if shop.active_card() else 0)
+            total = sum(s.timeline_duration for s in shots) + (shop.CARD_SECONDS if shop.active_card() else 0)
             if not MIN_TOTAL <= total <= MAX_TOTAL:
                 raise HTTPException(422, f"当前成片约 {total:.1f} 秒，请将镜头总时长调整到 15–30 秒")
         return
@@ -590,11 +604,12 @@ async def ensure_voice_timing(db: Session, p: Project, *, for_video: bool = Fals
     provider = get_tts_provider(p.voice_key, p.voice_style, p.speech_rate)
     aligned = any(s.voice_duration_sec is not None for s in shots)
     edited = any(s.tts_text and s.tts_text != text for s, text in zip(shots, texts))
-    if (for_video or aligned or edited) and (
+    needs_timing = any(s.timeline_duration > MAX_SHOT_SECONDS for s in shots)
+    if needs_timing or ((for_video or aligned or edited) and (
         any(text and s.voice_duration_sec is None for s, text in zip(shots, texts))
         or any(not text and s.tts_asset_id and s.voice_duration_sec is not None for s, text in zip(shots, texts))
         or cached_voice(db, shots, texts, voice_tag(provider, texts)) is None
-    ):
+    )):
         try:
             await prepare_voice(db, p, expand=for_video and not aligned)
         except HTTPException:
@@ -618,9 +633,8 @@ def patch_shot(db: Session, shot: Shot, data: dict) -> Shot:
             continue
         if k == "duration_sec":
             v = int(v)
-            min_duration = 2 if shot_recipes.allows_short_opening(shot.recipe, shot.order_index, shot.ref_mode) else 3
-            if not min_duration <= v <= max(5, shot.duration_sec):
-                raise HTTPException(422, f"本镜头时长需在 {min_duration}–{max(5, shot.duration_sec)} 秒之间")
+            if not MIN_SHOT_SECONDS <= v <= MAX_SHOT_SECONDS:
+                raise HTTPException(422, f"本镜头时长需在 {MIN_SHOT_SECONDS}–{MAX_SHOT_SECONDS} 秒之间")
         setattr(shot, k, v)
     # Narration and subtitle are unified: keep them strictly identical
     if "narration_text" in data and data["narration_text"] is not None:
@@ -789,7 +803,7 @@ def select_version(db: Session, shot: Shot, task_id: str):
 
 # ================================================================ render
 def render_signature(db: Session, p: Project) -> str:
-    from .overlay import OVERLAY_VERSION
+    from .overlay import OVERLAY_VERSION, launch_label
     from .render import RENDER_VERSION
 
     parts = []
@@ -801,12 +815,14 @@ def render_signature(db: Session, p: Project) -> str:
         if not p.sound_only and s.voice_duration_sec is not None:
             part.append(s.tts_asset_id)
         parts.append(part)
-    facts = [b.name, b.category, b.price_text, b.promo_text, b.shop_name, b.selling_points] if b else []
+    facts = [b.name, b.category, b.price_text, b.promo_text, b.shop_name, b.selling_points, launch_label(b)] if b else []
     voice = None if p.sound_only else get_tts_provider(p.voice_key, p.voice_style, p.speech_rate).cache_key
     args = [parts, facts, p.bgm_id, voice, p.use_native_audio, p.sound_only, RENDER_VERSION, OVERLAY_VERSION]
     if p.sound_only and b:
         args.append(b.selling_points)
-    if card := shop.active_card():
+    profile = shop.load()
+    args.append(profile["brand_color"])
+    if card := shop.active_card(profile):
         args.append(card)
     if p.subtitle_style and p.subtitle_style != "classic":
         args.append(p.subtitle_style)
@@ -884,8 +900,8 @@ def checklist(db: Session, p: Project) -> dict:
         items.append({"key": key, "label": label, "ok": ok, "detail": detail, "blocking": blocking, "manual": manual})
 
     add("facts_locked", "商品事实已锁定", bool(b and b.is_locked), "" if b and b.is_locked else "回到第 1 步确认商品信息")
-    add("duration", "总时长 15–30 秒（系统判定）", MIN_TOTAL <= total <= MAX_TOTAL,
-        f"当前 {total:.2f} 秒" + ("（含 2 秒门店卡，镜头总时长最多 28 秒）" if card_seconds else ""))
+    card_note = f"（含 {card_seconds} 秒门店卡，镜头总时长最多 {int(MAX_TOTAL) - card_seconds} 秒）" if card_seconds else ""
+    add("duration", "总时长 15–30 秒（系统判定）", MIN_TOTAL <= total <= MAX_TOTAL, f"当前 {total:.2f} 秒{card_note}")
     missing = [i + 1 for i, s in enumerate(shots) if not active_video_asset(db, s)]
     add("videos", "所有镜头已生成视频", bool(shots) and not missing, f"镜头 {missing} 未完成" if missing else "")
     retake = [i + 1 for i, s in enumerate(shots) if video_too_short(db, s)]
@@ -1214,11 +1230,14 @@ async def run_autopilot(pid: str):
         with session_scope() as db:
             job = enqueue_render(db, get_project(db, pid), "preview")
             jid = job.id
+        deadline = asyncio.get_running_loop().time() + 600
         while True:
             with session_scope() as db:
                 st = db.get(ExportJob, jid).status
             if st in ("succeeded", "failed"):
                 break
+            if asyncio.get_running_loop().time() >= deadline:
+                raise RuntimeError("等待预览合成超时，请到第 5 步查看进度或重新合成。")
             await asyncio.sleep(1)
         if st == "failed":
             with session_scope() as db:

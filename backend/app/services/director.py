@@ -409,6 +409,10 @@ async def generate_template_storyboard(brief, concept, template: dict, count: in
                                        *, sound_only: bool = False) -> tuple[list[dict], str]:
     plan = templates.plan(template, brief, count, has_photo)
     drink = shot_recipes.pack_for(brief) == "drink"
+    if not drink:
+        roles, preferred = map(list, zip(*plan))
+        allowed = list(dict.fromkeys([*shot_recipes.recipes_for(brief, has_photo, count), *preferred]))
+        plan = list(zip(roles, shot_recipes.ensure_variety(preferred, allowed, roles)))
     opening = plan[0][1]
     short = drink and shot_recipes.allows_short_opening(opening.id, 0, opening.ref_mode)
     lengths = templates.shot_durations(templates.duration_for(count, max_duration), [role for role, _ in plan], short)
@@ -469,6 +473,9 @@ async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bo
     recipes = shot_recipes.recipes_for(brief, has_photo, count)
     total_hint = templates.duration_for(count, max_duration)
     drink = shot_recipes.pack_for(brief) == "drink"
+    if not has_photo and not drink:
+        recipes += [r for r in shot_recipes.recipes_for(brief, shot_count=count)
+                    if r.ref_mode == "product" and not r.needs and r.risk == "low"]
     default_set = ("桌面沿用商品照的材质，窗边自然光与少量绿植虚化背景" if drink
                    else "浅色木质桌面，圆形米色石质杯垫，窗边自然光与少量绿植虚化背景")
     roles = ["process"] * (count - 2) + ["hero", "outro"]
@@ -496,7 +503,8 @@ async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bo
                 else "第 1 镜为成品高光(hero)，第 2 镜为收尾(outro)。"
             )
             + "第 1 镜是钩子：从具体的生活痛点/馋意瞬间或现制工艺切入（如“下午犯困，来杯现刷的…”）；"
-            "不要用“看看这杯/今天给大家推荐”这类僵硬的看图说话开头。每个镜头只做一件事、有明确的景别与空间变化。"
+            "不要用“看看这杯/今天给大家推荐”这类僵硬的看图说话开头。每个镜头只做一件事。三镜及以上至少三种景别，"
+            "相邻镜头的景别与角度至少改变一项。有可用工艺或原料时至少用一镜，构图与首帧动作以配方表为准。"
             + STORY_CONTINUITY_RULES
             + FACT_RULES
             + KAIKOU_SPOKEN_RULES,
@@ -542,7 +550,13 @@ async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bo
                 shot["ref_mode"] = "none"
         _apply_drink_frames(shots, brief, preserve_custom=used_llm)
     else:
+        requested = [s.get("recipe") for s in shots]
         shot_recipes.apply(shots, recipes)
+        for s, old_recipe in zip(shots, requested):
+            recipe = shot_recipes.get(s.get("recipe"))
+            if recipe and recipe.id != old_recipe:
+                s.update(title=recipe.name, visual_description_zh=recipe.frame, keyframe_prompt=recipe.frame,
+                         video_prompt=recipe.motion, director_intent_zh=recipe.job)
     short = drink and shot_recipes.allows_short_opening(shots[0].get("recipe"), 0, shots[0].get("ref_mode", "product"))
     lengths = templates.shot_durations(total_hint, roles, short)
     for i, s in enumerate(shots):
@@ -555,9 +569,10 @@ async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bo
             s["overlay_badge_text"] = ""
         if s["shot_type"] not in ("process", "hero", "outro"):
             s["shot_type"] = "process"
-        if not drink and s["shot_type"] in ("hero", "outro"):
+        if not has_photo:
+            s["ref_mode"] = "none"
+        elif not drink and s["shot_type"] in ("hero", "outro"):
             s["ref_mode"] = "product"
-        s["ref_mode"] = s.get("ref_mode") if s.get("ref_mode") in ("product", "none") else "product"
         if s.get("transition_in") not in STORY_TRANSITIONS:
             s["transition_in"] = "fade" if s.get("transition_in") else ""
         if drink:
@@ -773,10 +788,11 @@ def _mock_storyboard_base(brief, concept) -> list[dict]:
 
 # ================================================================ prompts
 def keyframe_prompt(shot, style: dict, anchors: str = "") -> str:
-    if shot.ref_asset_id:
-        return _edit_keyframe_prompt(shot, style, anchors)
-    keep = ""
     recipe = shot_recipes.get(getattr(shot, "recipe", ""))
+    composition = _keyframe_composition(shot, recipe)
+    if shot.ref_asset_id:
+        return _edit_keyframe_prompt(shot, style, anchors, composition)
+    keep = ""
     is_pour = bool(recipe and recipe.id == "pour_layer")
     if getattr(shot, "shot_type", "") not in ("hero", "outro") and (not recipe or recipe.ref_mode == "none"):
         if is_pour:
@@ -784,6 +800,8 @@ def keyframe_prompt(shot, style: dict, anchors: str = "") -> str:
                 f" Keep the glass style and liquid colors harmonious with the finished drink ({anchors.rstrip('。')})."
                 if anchors.strip() else ""
             ) + " Focus on the dynamic mid-pour moment as the colored top liquid cascades over ice cubes into cold milk, forming fresh marbled clouds."
+        elif recipe and recipe.id in shot_recipes.PARTIAL_DRINKS:
+            keep = " 只拍正在制作的局部和配方指定的原料，使用普通透明制作用杯，避免完整成品、杯盖、吸管或商标。"
         else:
             keep = " Do not show the finished drink cup/package; focus purely on the authentic craft, fresh ingredients, and sunlit café bar atmosphere."
     set_line = f" Overall café mood and lighting continuity: {style['set']}." if style.get("set") else ""
@@ -793,16 +811,30 @@ def keyframe_prompt(shot, style: dict, anchors: str = "") -> str:
     )
     # The Chinese description is what the merchant edits; it is authoritative for the scene.
     return (
-        f"画面：{shot.visual_description_zh}（景别：{shot.camera_scale}）。\n"
-        f"{shot.keyframe_prompt}. Shot size: {shot.camera_scale} (takes priority over the style look)."
+        f"{composition}\n画面素材：{shot.visual_description_zh}。\n"
+        f"{shot.keyframe_prompt}."
         f" Lighting: {style.get('lighting', '')}. Look: {style.get('camera', '')}.{set_line}{outro}"
         f"{keep} Vertical 9:16 commercial food photography, crisp natural daylight, shallow depth of field. Clean image without any text, letters, logo or watermark."
     )
 
 
+def _keyframe_composition(shot, recipe: shot_recipes.Recipe | None) -> str:
+    frame = recipe.frame if recipe else "主体清晰，构图符合画面说明"
+    if recipe and recipe.crop and shot.ref_asset_id:
+        frame = _product_crop_instruction(recipe)
+    directions = f"景别：{shot.camera_scale or '近景'}。"
+    if recipe:
+        directions += f"机位：{recipe.angle}。"
+    directions += f"首帧构图：{frame.rstrip('。')}。"
+    if recipe and recipe.id in shot_recipes.HAND_SHOTS:
+        directions += "首帧必须可见一只自然的手与商品接触，手和商品的相对姿态按首帧构图。"
+    return directions + "使用上述机位、景别与动作瞬间，后文仅补充原料、布景与光线。"
+
+
 def _product_keyframe_lock(style: dict, anchors: str) -> str:
     lines = [
         "以图1这杯/件商家实拍商品作为唯一商品外观标准：严格沿用同一容器的形状、材质与细节，保持完全一致的液体或主体颜色、层次顺序、冰块和可见装饰，商品本体不变形不改变比例。",
+        "画面只展示一份主商品。若原图有多份同款，只选前景最清晰的那一份作为参照。",
         "重要：只锁定商品本体，请主动更换全新的商业广告拍摄机位、景深与咖啡馆/小店环境构图（不要照搬图1原有的窗框、椅子或桌面杂物布局），让不同镜头有明显的空间层次变化。",
         f"光线基调：{style.get('lighting') or '通透自然的午后窗光'}。",
     ]
@@ -821,24 +853,15 @@ def _product_crop_instruction(recipe: shot_recipes.Recipe) -> str:
     return line
 
 
-def _edit_keyframe_prompt(shot, style: dict, anchors: str) -> str:
+def _edit_keyframe_prompt(shot, style: dict, anchors: str, composition: str) -> str:
     """Keep the photographed product identity while actively refreshing framing, camera angle, and set."""
-    r = shot_recipes.get(getattr(shot, "recipe", ""))
-    frame = r.frame if r else "商品完整入画，换一个更高级的商业广告机位"
-    if r and r.crop:
-        frame = _product_crop_instruction(r)
-    elif getattr(shot, "shot_type", "") == "hero" and r and r.id == "condensation":
-        frame = "完整拍摄玻璃杯，从杯口到杯底都在画面内，共用主光照亮层次和杯壁水珠"
-    elif getattr(shot, "shot_type", "") == "outro":
-        frame = (
-            "收尾留白中景：商品完整居中安放在画面下半部（占下方约 50% 高度）的午后阳光桌面上，"
-            "画面上方约 45% 是干净明亮、柔和虚化的暖白窗纱或浅色墙面留白，无任何杂物，方便叠加价格信息卡"
-        )
     lines = [
-        f"以图1中的商品本体为核心重新拍摄商业短片首帧。景别：{shot.camera_scale or '近景'}。构图：{frame}",
+        f"以图1中的商品本体为核心重新拍摄商业短片首帧。{composition}",
         _product_keyframe_lock(style, anchors),
         f"本镜具体画面：{shot.visual_description_zh.rstrip('。')}。",
     ]
+    if getattr(shot, "shot_type", "") == "outro":
+        lines.append("完整商品位于画面下半部，上方约 45% 保持干净留白，供叠加价格信息卡。")
     if shot.keyframe_prompt and shot.keyframe_prompt.strip() != shot.visual_description_zh.strip():
         lines.append(f"- 补充画面细节：{shot.keyframe_prompt.strip().rstrip('.')}")
     lines.append("竖构图 9:16，高端商业饮品/美食摄影质感，景深自然。画面里绝对没有任何文字、字母、Logo 和水印。")
@@ -847,12 +870,7 @@ def _edit_keyframe_prompt(shot, style: dict, anchors: str) -> str:
 
 def compact_product_keyframe_prompt(shot, style: dict, anchors: str = "") -> str:
     recipe = shot_recipes.get(getattr(shot, "recipe", ""))
-    if recipe and recipe.crop:
-        frame = _product_crop_instruction(recipe)
-    elif shot.shot_type == "outro":
-        frame = "商品完整入画，放在画面下半部，上方留出简洁背景。"
-    else:
-        frame = "商品完整入画，从正侧面拍摄。"
+    frame = _keyframe_composition(shot, recipe)
     return f"{frame}\n{_product_keyframe_lock(style, anchors)}\n竖构图 9:16。画面里没有文字、Logo 或水印。"
 
 

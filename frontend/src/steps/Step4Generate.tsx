@@ -3,11 +3,10 @@ import clsx from "clsx";
 import { AlertTriangle, ArrowRight, CheckCircle2, Clock, Gauge, RotateCcw, Video } from "lucide-react";
 import { ProjectVideoMenu } from "../components/ProductionControls";
 import { timeRange } from "../lib/production";
-import { Badge, Button, Card, Spinner, errMsg, toast } from "../components/ui";
+import { Badge, Button, Card, Spinner } from "../components/ui";
 import { api } from "../lib/api";
 import { fmtSec, useProjectAction } from "../lib/hooks";
 import type { ProjectState, Shot, Task } from "../lib/types";
-import { useQueryClient } from "@tanstack/react-query";
 
 const STATUS: Record<Task["status"], string> = { pending: "排队中", running: "生成中", succeeded: "已完成", failed: "失败" };
 
@@ -70,18 +69,11 @@ export default function Step4Generate({ data, onNext }: { data: ProjectState; on
 }
 
 function GenCard({ shot, projectId }: { shot: Shot; projectId: string }) {
-  const qc = useQueryClient();
   const t = latestVideo(shot);
   const active = activeVideo(shot);
   const busy = t && (t.status === "pending" || t.status === "running");
-  const retry = async () => {
-    try {
-      await api.genVideo(shot.id);
-      qc.invalidateQueries({ queryKey: ["project", projectId] });
-    } catch (e) {
-      toast(errMsg(e));
-    }
-  };
+  const retry = useProjectAction(projectId, () => api.genVideo(shot.id));
+  const retake = useProjectAction(projectId, (feedback: string) => api.regenVideo(shot.id, feedback, []));
   return (
     <Card className="overflow-hidden">
       <div className="relative aspect-[9/16] bg-subtle">
@@ -101,7 +93,7 @@ function GenCard({ shot, projectId }: { shot: Shot; projectId: string }) {
         <div className="absolute left-2.5 top-2.5 flex gap-1">
           <Badge tone="brew">镜头 {shot.order_index + 1}</Badge>
           {t && t.version_no > 1 && <Badge className="bg-surface/90">v{t.version_no}</Badge>}
-          {active?.is_mock && <Badge tone="mock">MOCK</Badge>}
+          {import.meta.env.DEV && active?.is_mock && <Badge tone="mock">MOCK</Badge>}
         </div>
       </div>
       <div className="space-y-2 p-3.5">
@@ -119,22 +111,22 @@ function GenCard({ shot, projectId }: { shot: Shot; projectId: string }) {
             <Clock className="size-3" /> 用时 {fmtSec(t.elapsed_sec)}
           </div>
         )}
-        {t?.status === "succeeded" && <VideoQCBox task={t} shotId={shot.id} projectId={projectId} />}
+        {t?.status === "succeeded" && <VideoQCBox task={t} retrying={retry.isPending} retaking={retake.isPending} onRetake={(note) => retake.mutate(note)} />}
         {shot.video_too_short && !busy && t?.status !== "failed" && (
-          <Button size="sm" variant="outline" className="w-full" icon={<RotateCcw className="size-3.5" />} onClick={retry}>
+          <Button size="sm" variant="outline" className="w-full" loading={retry.isPending} disabled={retake.isPending} icon={<RotateCcw className="size-3.5" />} onClick={() => retry.mutate(undefined)}>
             按新配音重拍
           </Button>
         )}
         {t?.status === "failed" && (
           <>
             <p className="line-clamp-3 text-[12px] text-danger">{t.error}</p>
-            <Button size="sm" variant="outline" className="w-full" icon={<RotateCcw className="size-3.5" />} onClick={retry}>
+            <Button size="sm" variant="outline" className="w-full" loading={retry.isPending} icon={<RotateCcw className="size-3.5" />} onClick={() => retry.mutate(undefined)}>
               只重试这个镜头
             </Button>
           </>
         )}
         {!t && (
-          <Button size="sm" variant="outline" className="w-full" onClick={retry}>
+          <Button size="sm" variant="outline" className="w-full" loading={retry.isPending} onClick={() => retry.mutate(undefined)}>
             生成这个镜头
           </Button>
         )}
@@ -149,9 +141,7 @@ function GenCard({ shot, projectId }: { shot: Shot; projectId: string }) {
 }
 
 /** AI check of the finished clip: product consistency vs. the photo, artifacts, and whether the move happened. */
-function VideoQCBox({ task, shotId, projectId }: { task: Task; shotId: string; projectId: string }) {
-  const qc = useQueryClient();
-  const [busy, setBusy] = useState(false);
+function VideoQCBox({ task, retrying, retaking, onRetake }: { task: Task; retrying: boolean; retaking: boolean; onRetake: (note: string) => void }) {
   if (task.is_mock) return null;
   if (task.qc_status === "running") {
     return (
@@ -162,17 +152,6 @@ function VideoQCBox({ task, shotId, projectId }: { task: Task; shotId: string; p
   }
   const q = task.qc;
   if (!q) return null;
-  const retake = async () => {
-    setBusy(true);
-    try {
-      await api.regenVideo(shotId, q.fix || "修正质检指出的问题", []);
-      qc.invalidateQueries({ queryKey: ["project", projectId] });
-    } catch (e) {
-      toast(errMsg(e));
-    } finally {
-      setBusy(false);
-    }
-  };
   return (
     <div className={clsx("rounded-xl px-2.5 py-2 text-[12px]", q.passed ? "bg-success/10" : "bg-warning/10")}>
       <div className="flex items-center gap-1.5 font-medium">
@@ -188,7 +167,7 @@ function VideoQCBox({ task, shotId, projectId }: { task: Task; shotId: string; p
         </ul>
       )}
       {!q.passed && (
-        <Button size="sm" variant="outline" className="mt-2 w-full" loading={busy} icon={<RotateCcw className="size-3.5" />} onClick={retake}>
+        <Button size="sm" variant="outline" className="mt-2 w-full" loading={retaking} disabled={retrying} icon={<RotateCcw className="size-3.5" />} onClick={() => onRetake(q.fix || "修正质检指出的问题")}>
           按质检意见重拍
         </Button>
       )}

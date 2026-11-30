@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from .config import MAX_SHOT_SECONDS, MIN_SHOT_SECONDS
 from .db import Base
 
 
@@ -149,7 +150,9 @@ class Shot(Base):
 
     @property
     def timeline_duration(self) -> float:
-        return self.voice_duration_sec if self.voice_duration_sec is not None else self.duration_sec
+        if self.voice_duration_sec is not None:
+            return max(MIN_SHOT_SECONDS, self.voice_duration_sec)
+        return min(MAX_SHOT_SECONDS, max(MIN_SHOT_SECONDS, self.duration_sec))
 
 
 class GenerationTask(Base):

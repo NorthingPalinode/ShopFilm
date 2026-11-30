@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from dataclasses import replace
@@ -21,7 +22,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 from sqlalchemy import select
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -38,13 +39,15 @@ os.environ["MOCK_VIDEO_DELAY_SEC"] = "0"
 
 from app.db import Base, engine, session_scope
 from app.main import app
-from app.models import CreativeBrief, GenerationTask
+from app.models import CreativeBrief, GenerationTask, MediaAsset, now
 from app.services import critic, director, ops, render, shop, shot_recipes, templates, video_qc
 from app.services.bootstrap_assets import SFX_SPECS, sfx_path
 from app.services.media import probe, run_ffmpeg
 from app.services.model_registry import ModelProfile
 from app.services.providers import video
+from app.services.providers.image import MockImage
 from app.services.providers.tts import MockTTS
+from app.services.worker import Worker
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("fontTools").setLevel(logging.WARNING)
@@ -70,6 +73,110 @@ def photo_bytes() -> bytes:
 class DrinkChecks(unittest.TestCase):
     ffprobe = "ffprobe"
     export_to: Path | None = None
+
+    def test_milk_tea_coverage_and_hand_keyframe(self):
+        b = brief("黑糖珍珠鲜奶", "透明杯顶有冰块，黑糖挂杯，杯底有熟珍珠")
+        b.category = "饮品"
+        b.ingredients = ["鲜奶", "珍珠", "黑糖"]
+        allowed = shot_recipes.recipes_for(b, shot_count=5)
+        craft = {"brown_sugar_drip", "pearl_drop", "milk_marbling", "milk_tea_ice_drop"}
+        self.assertTrue(shot_recipes.is_milk_tea(b))
+        self.assertEqual({r.id for r in allowed if r.id in craft and r.ref_mode == "none"}, craft)
+        self.assertEqual(shot_recipes.pack_for(brief("珍珠奶茶蛋糕", "")), "dessert")
+        for image in (False, True):
+            for count in range(3, 9):
+                recipes = shot_recipes.recipes_for(b, has_photo=image, shot_count=count)
+                plan = shot_recipes.drink_plan(recipes, count)
+                signatures = [shot_recipes.framing(r) for r in plan]
+                self.assertTrue(all(a != c for a, c in zip(signatures, signatures[1:])))
+                self.assertGreaterEqual(len({size for size, _ in signatures}), 3)
+                self.assertTrue(any(r.id in craft for r in plan[:-2]))
+        b.visual_features = "没有加冰块，透明杯底有熟珍珠"
+        self.assertNotIn("milk_tea_ice_drop", {r.id for r in shot_recipes.recipes_for(b)})
+        hand = shot_recipes.HAND_PICKUP
+        still = SimpleNamespace(recipe=hand.id, shot_type="hero", camera_scale=hand.scale, ref_asset_id="photo",
+                                visual_description_zh="商品放在桌面", keyframe_prompt="成品商业静物")
+        self.assertIn("首帧必须可见一只自然的手与商品接触", director.keyframe_prompt(still, {}))
+
+    def test_keyframe_duplicate_filter_and_reselection(self):
+        scene = Image.new("RGB", (180, 320), "#dcc6a8")
+        ImageDraw.Draw(scene).rectangle((60, 95, 122, 245), fill="#533427")
+        first = STORAGE / "variety-first.png"
+        scene.save(first)
+        same = STORAGE / "variety-same.png"
+        Image.blend(scene, Image.new("RGB", scene.size, "#fde8bf"), 0.08).save(same)
+        different = STORAGE / "variety-different.png"
+        scene.rotate(180).transpose(Image.Transpose.FLIP_LEFT_RIGHT).crop((0, 30, 100, 150)).save(different)
+        duplicates = critic.duplicate_keyframes([same, different], [first])
+        self.assertEqual(duplicates, {0})
+        scores = [dict(index=i, product_fidelity=9, text_artifacts=10, intent_match=8, total=9.0)
+                  for i in range(2)]
+        report = {"best": 0, "scores": scores, "summary": "候选1", "passed": True}
+        self.assertEqual(critic.distinct_choice(2, report, duplicates), 1)
+        scores[1]["intent_match"] = 4
+        self.assertIsNone(critic.distinct_choice(2, report, duplicates))
+        self.assertFalse(critic.selection_report(report, 0, duplicates)["passed"])
+
+    def test_keyframe_restart_and_idempotent_enqueue(self):
+        Base.metadata.create_all(engine)
+        with session_scope() as db:
+            p = ops.create_project(db)
+            ops.update_brief(db, p, vars(matcha_brief()), lock=True)
+            idea = CreativeBrief(project_id=p.id, title="重启恢复检查", style_bible={})
+            db.add(idea)
+            db.flush()
+            p.selected_concept_id = idea.id
+            result = asyncio.run(ops.generate_storyboard(db, p))
+            running, pending = result[:2]
+            previous_start = now()
+            first = GenerationTask(project_id=p.id, shot_id=running.id, task_kind="keyframe",
+                                   status="running", started_at=previous_start, provider="mock", model_name="mock-pillow")
+            second = GenerationTask(project_id=p.id, shot_id=pending.id, task_kind="keyframe")
+            db.add_all([first, second])
+            db.flush()
+            task_ids = first.id, second.id
+            sid = running.id
+        saved = STORAGE / "keyframes" / f"{sid}_v1_c0.png"
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (54, 96), "#6d7b52").save(saved)
+        blocked = threading.Event()
+        unblock = threading.Event()
+        calls = []
+        generate = MockImage.generate
+
+        async def slow(mock, prompt, refs, path, ctx):
+            calls.append(path)
+            blocked.set()
+            if not await asyncio.to_thread(unblock.wait, 10):
+                raise TimeoutError("mock keyframe was not released")
+            await generate(mock, prompt, refs, path, ctx)
+
+        recovered = Worker()
+        with patch("app.main.worker", recovered), patch.object(ops, "worker", recovered), patch.object(
+            MockImage, "generate", slow
+        ), TestClient(app, client=("127.0.0.1", 45123)) as client:
+            try:
+                self.assertTrue(blocked.wait(10))
+                for _ in range(2):
+                    same = client.post(f"/api/shots/{sid}/keyframe/regenerate")
+                    self.assertEqual(same.raise_for_status().json()["task_id"], task_ids[0])
+                self.assertEqual(client.get(f"/api/tasks/{task_ids[0]}").json()["status"], "running")
+            finally:
+                unblock.set()
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                states = [client.get(f"/api/tasks/{tid}").json()["status"] for tid in task_ids]
+                if all(state in ("succeeded", "failed") for state in states):
+                    break
+                time.sleep(0.1)
+            self.assertEqual(states, ["succeeded", "succeeded"])
+        self.assertNotIn(saved, calls)
+        with session_scope() as db:
+            tasks = list(db.scalars(select(GenerationTask).where(GenerationTask.shot_id == sid)))
+            self.assertEqual(len(tasks), 1)
+            self.assertEqual(tasks[0].started_at, previous_start.replace(tzinfo=None))
+            asset = db.get(MediaAsset, tasks[0].result_asset_id)
+            self.assertEqual(STORAGE / asset.local_path, saved)
 
     def inspect(self, path: Path) -> dict:
         if shutil.which(self.ffprobe) or Path(self.ffprobe).is_file():
@@ -369,7 +476,8 @@ class DrinkChecks(unittest.TestCase):
             self.assertFalse(state["project"]["autopilot"]["error"], state["project"]["autopilot"])
             self.assertTrue(state["project"]["sound_only"])
             self.assertTrue(state["project"]["use_native_audio"])
-            self.assertEqual([s["duration_sec"] for s in state["shots"]], [4, 3, 3, 3])
+            self.assertEqual([s["duration_sec"] for s in state["shots"]], [3, 3, 3, 3])
+            self.assertEqual(state["end_card_seconds"], 3)
             self.assertEqual([s["recipe"] for s in state["shots"]], ["fresh_prep", "ingredient_macro", "bar_hero", "pull_back_outro"])
             self.assertIsNone(state["shots"][0]["ref_url"])
             self.assertIsNone(state["shots"][1]["ref_url"])

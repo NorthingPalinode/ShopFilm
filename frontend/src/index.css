@@ -54,7 +54,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 .studio-shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); min-height: 100svh; }
 .studio-rail {
   position: sticky; top: 0; align-self: start; height: 100svh; min-width: 0;
-  display: flex; flex-direction: column; overflow-y: auto;
+  display: flex; flex-direction: column; overflow-y: auto; overflow-x: hidden;
   padding: 20px 14px 16px; border-right: 1px solid var(--color-border-warm); background: var(--color-surface);
 }
 .studio-rail-top { flex: none; }
@@ -104,8 +104,9 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 .studio-dot-draft { background: var(--color-strong); }
 .studio-rail-footer {
   margin-top: auto; padding-top: 14px; border-top: 1px solid var(--color-border-warm);
-  display: grid; gap: 8px; flex: none;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; flex: none;
 }
+.studio-rail-footer > * { min-width: 0; }
 .studio-rail-model {
   display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 9px;
   border: 1px solid var(--color-border-warm); border-radius: var(--radius-md);
@@ -328,6 +329,13 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 @media (max-width: 767px) {
   .control-menu { position: static; }
   .control-options { position: fixed; top: auto; bottom: 10px; inset-inline: 12px; width: auto; max-width: none; }
+}
+@media (max-width: 420px) {
+  .studio-rail { padding-inline: 12px; }
+  .studio-rail-top > a { gap: 6px; }
+  .studio-rail-top > a svg { width: 30px; height: 30px; }
+  .studio-nav { min-width: 0; flex-wrap: wrap; justify-content: end; gap: 2px; }
+  .studio-nav a { padding-inline: 4px; }
 }
 @media (max-width: 650px) {
   .page-head { padding: 17px 0 12px; }

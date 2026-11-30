@@ -205,7 +205,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
     }
   };
 
-  const list = (modelsQ.data?.slots[slot] ?? []).filter((profile) => slot !== "video" || !profile.is_mock);
+  const list = (modelsQ.data?.slots[slot] ?? []).filter((profile) => !profile.is_mock || (import.meta.env.DEV && slot !== "video"));
   const activeId = modelsQ.data?.active?.[slot];
 
   return (
@@ -214,7 +214,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
       <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
         {SLOT_META.map((s) => {
           const activeProfile = modelsQ.data?.slots[s.slot].find((profile) =>
-            profile.id === modelsQ.data?.active[s.slot] && (s.slot !== "video" || !profile.is_mock),
+            profile.id === modelsQ.data?.active[s.slot] && (!profile.is_mock || (import.meta.env.DEV && s.slot !== "video")),
           );
           return (
             <button
@@ -480,7 +480,7 @@ export function ModelSettingsModal({ open, onClose }: { open: boolean; onClose: 
                       </span>
                       <span className="text-sm font-semibold text-coffee">{p.label}</span>
                       {p.is_preset ? <Badge tone="neutral">预设</Badge> : <Badge tone="ai">自定义</Badge>}
-                      {p.is_mock && <Badge tone="mock">MOCK</Badge>}
+                      {import.meta.env.DEV && p.is_mock && <Badge tone="mock">MOCK</Badge>}
                       {!p.is_mock && p.provider_type !== "edge_tts" && (
                         p.has_api_key ? (
                           <Badge tone="ok">

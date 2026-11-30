@@ -3,7 +3,7 @@
 Usage (backend must be running on :8765):
     .venv/Scripts/python scripts/e2e_demo.py [--base http://127.0.0.1:8765]
 
-With real providers configured in .env this produces the first real 20s film (design doc §11, 11/29 milestone).
+All providers must be mocked unless --allow-paid is passed explicitly.
 """
 import argparse
 import sys
@@ -16,10 +16,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://127.0.0.1:8765")
     ap.add_argument("--timeout", type=int, default=1800)
+    ap.add_argument("--allow-paid", action="store_true", help="允许脚本调用真实模型，可能产生费用")
     args = ap.parse_args()
     c = httpx.Client(base_url=args.base, timeout=120)
 
-    print("providers:", c.get("/api/system/providers").json())
+    providers = c.get("/api/system/providers").raise_for_status().json()
+    if not args.allow_paid and any(
+        providers.get(slot, {}).get("is_mock") is not True for slot in ("video", "llm", "image", "tts")
+    ):
+        sys.exit("检测到真实模型，已在创建项目之前退出。请将模型全部切换为 Mock，或明确传入 --allow-paid。")
+    print("providers:", providers)
     pid = c.post("/api/projects/demo").json()["id"]
     print("project:", pid)
     c.post(f"/api/projects/{pid}/autopilot").raise_for_status()

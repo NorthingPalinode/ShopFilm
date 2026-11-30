@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -13,8 +13,10 @@ export default function Works() {
   const client = useQueryClient();
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.listProjects });
-  const remove = useMutation({ mutationFn: api.deleteProject, onSuccess: () => client.invalidateQueries({ queryKey: ["projects"] }), onError: (error) => toast(errMsg(error)) });
-  const reuse = useMutation({ mutationFn: api.reuseProject, onSuccess: ({ id }) => navigate(`/?reuse=${id}`), onError: (error) => toast(errMsg(error)) });
+  const remove = useMutation({ mutationKey: ["works-delete"], mutationFn: api.deleteProject, onSuccess: () => client.invalidateQueries({ queryKey: ["projects"] }), onError: (error) => toast(errMsg(error)) });
+  const reuse = useMutation({ mutationKey: ["works-reuse"], mutationFn: api.reuseProject, onSuccess: ({ id }) => navigate(`/?reuse=${id}`), onError: (error) => toast(errMsg(error)) });
+  const removing = useMutationState({ filters: { mutationKey: ["works-delete"], status: "pending" }, select: (mutation) => mutation.state.variables });
+  const reusing = useMutationState({ filters: { mutationKey: ["works-reuse"], status: "pending" }, select: (mutation) => mutation.state.variables });
   const visible = projects.data?.filter((project) => filter === "all" || project.status === filter) ?? [];
   return (
     <main className="app-width pb-18">
@@ -29,8 +31,8 @@ export default function Works() {
         <WorksCard key={project.id} project={project} actions={
           <>
             <Button size="sm" variant="ghost" disabled={project.status === "running"} onClick={() => navigate(`/p/${project.id}?step=${project.step}`)}>继续精修</Button>
-            <Button size="sm" variant="ghost" loading={reuse.isPending} onClick={() => reuse.mutate(project.id)}>换个商品再做一条</Button>
-            <Button size="sm" variant="danger" loading={remove.isPending} disabled={project.status === "running"} onClick={() => { if (confirm(`删除「${project.title}」？`)) remove.mutate(project.id); }}>删除</Button>
+            <Button size="sm" variant="ghost" loading={reusing.includes(project.id)} disabled={removing.includes(project.id)} onClick={() => reuse.mutate(project.id)}>换个商品再做一条</Button>
+            <Button size="sm" variant="danger" loading={removing.includes(project.id)} disabled={project.status === "running" || reusing.includes(project.id)} onClick={() => { if (confirm(`删除「${project.title}」？`)) remove.mutate(project.id); }}>删除</Button>
           </>
         } />
       ))}</div> : <div className="studio-message">

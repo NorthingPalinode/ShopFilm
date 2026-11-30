@@ -6,10 +6,13 @@ persisted in `storage/model_settings.json` (gitignored).
 from __future__ import annotations
 
 import json
+import logging
 import re
+import shutil
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from threading import RLock
 from typing import Literal
 
 from ..config import STORAGE_DIR, settings
@@ -18,6 +21,8 @@ from .templates import duration_for
 Slot = Literal["llm", "image", "video", "tts"]
 SLOTS: tuple[Slot, ...] = ("llm", "image", "video", "tts")
 SETTINGS_PATH = STORAGE_DIR / "model_settings.json"
+_settings_lock = RLock()
+log = logging.getLogger("shopfilm.model_registry")
 
 
 @dataclass
@@ -367,29 +372,49 @@ def builtin_presets() -> list[ModelProfile]:
 def _default_active() -> dict[str, str]:
     sf_ok = bool(settings.siliconflow_api_key)
     plan_ok = bool(settings.ark_agent_plan_api_key)
-    ark_ok = bool(settings.ark_api_key)
+    minimax_ok = bool(settings.minimax_api_key)
     return {
         "llm": "preset_plan_deepseek_v41_flash" if plan_ok else ("preset_sf_deepseek_v41_flash" if sf_ok else "preset_mock_llm"),
         "image": "preset_plan_seedream_55" if plan_ok else "preset_mock_image",
-        "video": "preset_ark_seedance_25_flash" if ark_ok else ("preset_plan_seedance_25_flash" if plan_ok else "preset_mock_video"),
+        "video": "preset_minimax_h3_lite" if minimax_ok else ("preset_plan_seedance_25_flash" if plan_ok else "preset_mock_video"),
         "tts": "preset_plan_tts" if plan_ok else "preset_edge_xiaoxiao",
     }
 
 
 def _load_raw() -> dict:
-    if SETTINGS_PATH.exists():
+    defaults = {"active": _default_active(), "custom": [], "preset_overrides": {}}
+    with _settings_lock:
         try:
-            return json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {"active": _default_active(), "custom": [], "preset_overrides": {}}
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or any(
+                data.get(key) is not None and not isinstance(data[key], type(default))
+                for key, default in defaults.items()
+            ):
+                raise ValueError("模型配置文件格式错误")
+            return data
+        except FileNotFoundError:
+            return defaults
+        except (ValueError, OSError) as exc:
+            defaults["active"]["video"] = "preset_mock_video"
+            if isinstance(exc, OSError):
+                log.warning("Cannot read model settings at %s. Using Mock video.", SETTINGS_PATH, exc_info=True)
+            else:
+                backup = SETTINGS_PATH.with_suffix(f".corrupt-{uuid.uuid4().hex}.json")
+                try:
+                    shutil.copy2(SETTINGS_PATH, backup)
+                    log.warning("Invalid model settings. Backed up to %s and falling back to Mock video.", backup)
+                    _save_raw(defaults)
+                except OSError:
+                    log.exception("Could not back up or replace invalid model settings at %s. Using Mock video.", SETTINGS_PATH)
+            return defaults
 
 
 def _save_raw(data: dict) -> None:
-    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = SETTINGS_PATH.with_suffix(".tmp.json")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(SETTINGS_PATH)
+    with _settings_lock:
+        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SETTINGS_PATH.with_suffix(".tmp.json")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(SETTINGS_PATH)
 
 
 def _mask_key(key: str) -> str:
@@ -469,6 +494,8 @@ def get_active_profile(slot: Slot) -> ModelProfile:
     for p in profiles:
         if p.id == pid:
             return p
+    if slot == "video":
+        return next(p for p in profiles if p.id == "preset_mock_video")
     return profiles[0]
 
 

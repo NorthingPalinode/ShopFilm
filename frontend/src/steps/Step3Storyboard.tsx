@@ -1,9 +1,8 @@
-import { timeRange } from "../lib/production";
+import { filmDuration, shotDescription, timeRange } from "../lib/production";
 import clsx from "clsx";
 import {
   AlertTriangle,
   ArrowRight,
-  Camera,
   Check,
   ChevronDown,
   BookOpenText,
@@ -17,7 +16,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { JournalList } from "../components/DirectorJournal";
 import { ProfileMenu, ProjectVideoMenu, ProjectVoiceMenu, ShotCountMenu } from "../components/ProductionControls";
 import { Badge, Button, Card, Counter, Modal, Spinner, errMsg, inputCls, toast } from "../components/ui";
@@ -82,7 +81,7 @@ export default function Step3Storyboard({ data, onNext }: { data: ProjectState; 
           <Button variant="ghost" size="sm" icon={<RefreshCw className="size-3.5" />} loading={regenBoard.isPending} onClick={() => {
             if (window.confirm("重新拆分镜会替换现有首帧和视频，确定吗？")) regenBoard.mutate(shots.length || 4);
           }}>重拆</Button>
-          {data.end_card_seconds > 0 && !voiceStale && <Badge tone={durOk ? "neutral" : "bad"}>含门店卡 · {finalDuration.toFixed(1)} 秒</Badge>}
+          {data.end_card_seconds > 0 && !voiceStale && <Badge tone={durOk ? "neutral" : "bad"}>预计约 {Math.round(finalDuration)} 秒 · 含门店卡</Badge>}
           {!durOk && !voiceStale && <Badge tone="bad">总时长需 15–30 秒</Badge>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -159,10 +158,10 @@ function ConfirmSummary({ data }: { data: ProjectState }) {
   const n = data.shots.length;
   const soundOnly = data.project.sound_only;
   const rows: [string, string][] = [
-    ["镜头", `${n} 个 · ${soundOnly || data.shots.every((s) => s.voice_timed && !s.tts_stale) ? `总时长 ${(data.total_duration + data.end_card_seconds).toFixed(1)} 秒` : `每幕约 ${data.narration_target} 字`}`],
-    ["视频模型", data.project.production.model],
+    ["镜头", `${n} 个 · ${soundOnly || data.shots.every((s) => s.voice_timed && !s.tts_stale) ? filmDuration(data.total_duration + data.end_card_seconds, data.end_card_seconds > 0) : `每幕约 ${data.narration_target} 字`}`],
+    ["视频模型", import.meta.env.DEV || !data.providers.video.is_mock ? data.project.production.model : "视频拍摄"],
     ["预计耗时", "约 " + timeRange(data.project.production.min_seconds, data.project.production.max_seconds)],
-    ["声音", soundOnly ? "音效与背景音乐" : `${data.providers.tts.model} · 已按真实语速对齐时长`],
+    ["声音", soundOnly ? "音效与背景音乐" : "配音与背景音乐，画面按口播长短安排"],
   ];
   return (
     <div>
@@ -200,48 +199,82 @@ export function useNarrationAction(projectId: string) {
 }
 
 type Draft = Pick<Shot, "visual_description_zh" | "narration_text" | "subtitle_text" | "overlay_badge_text">;
+type DraftState = { pending: Partial<Draft>; inFlight: Partial<Draft> | null; error: string | null };
+
+function createDraftStore() {
+  let state: DraftState = { pending: {}, inFlight: null, error: null };
+  const listeners = new Set<() => void>();
+  return {
+    get: () => state,
+    set: (next: DraftState) => {
+      state = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    flushRequested: false,
+  };
+}
+
+const unsavedDrafts = new Map<string, ReturnType<typeof createDraftStore>>();
 
 export function useShotDraft(shot: Shot, projectId: string) {
   const qc = useQueryClient();
-  const pick = (s: Shot): Draft => ({
-    visual_description_zh: s.visual_description_zh,
-    narration_text: s.narration_text,
-    subtitle_text: s.subtitle_text,
-    overlay_badge_text: s.overlay_badge_text,
-  });
-  const [draft, setDraft] = useState<Draft>(pick(shot));
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const pending = useRef<Partial<Draft>>({});
-  useEffect(() => {
-    pending.current = {};
-  }, [shot.id]);
-  useEffect(() => {
-    setDraft({ ...pick(shot), ...pending.current });
-  }, [shot.id, shot.narration_text, shot.subtitle_text, shot.visual_description_zh, shot.overlay_badge_text]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [store] = useState(() => unsavedDrafts.get(shot.id) ?? createDraftStore());
+  const state = useSyncExternalStore(store.subscribe, store.get);
+  const draft: Draft = {
+    visual_description_zh: shot.visual_description_zh,
+    narration_text: shot.narration_text,
+    subtitle_text: shot.subtitle_text,
+    overlay_badge_text: shot.overlay_badge_text,
+    ...state.inFlight,
+    ...state.pending,
+  };
 
-  const save = useDebounced(async (sid: string) => {
-    if (sid !== shot.id) return;
-    const patch = pending.current;
-    pending.current = {};
-    setSaving(true);
-    try {
-      await api.patchShot(sid, patch);
-      setError(null);
-      qc.invalidateQueries({ queryKey: ["project", projectId] });
-    } catch (e) {
-      setError(errMsg(e));
-    } finally {
-      setSaving(false);
+  const save = async () => {
+    const current = store.get();
+    if (current.inFlight) {
+      store.flushRequested = true;
+      return;
     }
-  }, 600);
+    const patch = current.pending;
+    if (!Object.keys(patch).length) return;
+    const queryKey = ["project", projectId];
+    store.set({ pending: {}, inFlight: patch, error: null });
+    try {
+      await qc.cancelQueries({ queryKey, exact: true });
+      await api.patchShot(shot.id, patch);
+      qc.setQueryData<ProjectState>(queryKey, (previous) => previous && ({
+        ...previous,
+        shots: previous.shots.map((item) => item.id === shot.id ? { ...item, ...patch } : item),
+      }));
+      await qc.invalidateQueries({ queryKey, exact: true });
+      const pending = store.get().pending;
+      store.set({ pending, inFlight: null, error: null });
+      if (!Object.keys(pending).length) unsavedDrafts.delete(shot.id);
+    } catch (e) {
+      store.set({ pending: { ...patch, ...store.get().pending }, inFlight: null, error: errMsg(e) });
+    }
+    if (store.flushRequested) {
+      store.flushRequested = false;
+      void save();
+    }
+  };
+  const debounced = useDebounced(save, 600, true);
 
   const update = (patch: Partial<Draft>) => {
-    pending.current = { ...pending.current, ...patch };
-    setDraft((previous) => ({ ...previous, ...patch }));
-    save(shot.id);
+    unsavedDrafts.set(shot.id, store);
+    const current = store.get();
+    store.set({ ...current, pending: { ...current.pending, ...patch }, error: null });
+    debounced.schedule();
   };
-  return { draft, update, error, saving };
+  const retry = () => {
+    debounced.cancel();
+    void save();
+  };
+  return { draft, update, retry, error: state.error, saving: !!state.inFlight };
 }
 
 function ShotCard({
@@ -262,8 +295,7 @@ function ShotCard({
   onDelete: () => void;
 }) {
   const qc = useQueryClient();
-  const { draft, update, error, saving } = useShotDraft(shot, projectId);
-  const [showPrompt, setShowPrompt] = useState(false);
+  const { draft, update, retry, error, saving } = useShotDraft(shot, projectId);
   const kt = shot.keyframe_task;
   const busy = kt && (kt.status === "pending" || kt.status === "running");
   const textRejected = kt?.status === "failed" && kt.error_code === "InputTextSensitiveContentDetected";
@@ -384,13 +416,14 @@ function ShotCard({
             )}
           </div>
         </div>
+        <p className="text-[12px] leading-relaxed text-secondary">{shotDescription(shot)}</p>
         {kt?.status === "failed" && (
           <div className="rounded-lg bg-red-50 p-2.5 text-[12px] text-danger">
             <p role="alert" className="break-words">{kt.error || "首帧生成失败"}</p>
             {canRecompose && <Button className="mt-2" size="sm" variant="outline" loading={regenLoading} onClick={() => void regenPlain(true)}>
               按原图简洁重绘
             </Button>}
-            {kt.request_id && <details className="mt-1.5"><summary>查看请求编号</summary><span className="font-mono break-all">{kt.request_id}</span></details>}
+            {import.meta.env.DEV && kt.request_id && <details className="mt-1.5"><summary>查看请求编号</summary><span className="font-mono break-all">{kt.request_id}</span></details>}
           </div>
         )}
         <details className="group rounded-lg border border-border-warm bg-canvas/50">
@@ -398,23 +431,6 @@ function ShotCard({
             <span>镜头设置与质检</span><ChevronDown className="size-3.5 transition group-open:rotate-180" />
           </summary>
           <div className="space-y-3 border-t border-border-warm p-2.5">
-        <div className="flex items-center gap-1.5 text-[12px] text-muted">
-          <Camera className="size-3" /> {shot.camera_scale} · {shot.camera_movement}
-          {shot.recipe_name && (
-            <span className="ml-auto rounded bg-coffee/10 px-1.5 py-px text-[11px] text-coffee" title="来自镜头动作库：商品本体不动，只动光、手、镜头和环境">
-              动作库 · {shot.recipe_name}
-            </span>
-          )}
-        </div>
-        <textarea
-          className={clsx(inputCls, "min-h-16 resize-none text-[13px]")}
-          value={draft.visual_description_zh}
-          onChange={(e) => update({ visual_description_zh: e.target.value })}
-        />
-        <p className="rounded-lg bg-canvas px-3 py-2 text-[12px] leading-relaxed text-secondary">
-          <span className="font-medium">为什么这样拍：</span>
-          {shot.director_intent_zh}
-        </p>
         {(shot.photo_elements_zh || shot.ai_elements_zh) && (
           <div className="space-y-1 text-[12px]">
             {shot.photo_elements_zh && (
@@ -443,17 +459,15 @@ function ShotCard({
           <VoiceButton url={shot.tts_url} duration={shot.tts_duration} />
         </div>}
         <TextRow label="画面贴片" value={draft.overlay_badge_text} limit={soundOnly ? 5 : 10} onChange={(v) => update({ overlay_badge_text: v })} placeholder={soundOnly ? "如现切鲜果" : "可选，如 ¥22"} />
-        {error && <p className="text-[12px] text-danger">{error}</p>}
-        {saving && <p className="text-[11px] text-muted">保存中…</p>}
-
-        <button className="flex items-center gap-1 text-[12px] text-muted hover:text-coffee" onClick={() => setShowPrompt((v) => !v)}>
-          <ChevronDown className={clsx("size-3.5 transition", showPrompt && "rotate-180")} /> 查看专业提示词
-        </button>
-        {showPrompt && (
-          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-canvas p-2.5 text-[11px] leading-relaxed text-secondary">
-            {kt?.prompt_used || shot.keyframe_prompt}
-          </pre>
-        )}
+        {error && <div role="alert" className="text-[12px] text-danger">保存失败，修改仍留在这里。{error} <button type="button" className="font-semibold underline" onClick={retry}>重试保存</button></div>}
+        {saving && <p className="text-[11px] text-muted" role="status">保存中…</p>}
+        {import.meta.env.DEV && <details className="text-[12px] text-muted">
+          <summary>高级</summary>
+          <label className="mt-2 block">拍摄指令
+            <textarea className={clsx(inputCls, "min-h-16 resize-none text-[13px]")} value={draft.visual_description_zh} onChange={(e) => update({ visual_description_zh: e.target.value })} />
+          </label>
+          <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-canvas p-2.5 leading-relaxed">{kt?.prompt_used || shot.keyframe_prompt}</pre>
+        </details>}
 
         {kt?.status === "succeeded" && kt.critic && shot.keyframe_url && (
           <CriticBox
@@ -542,11 +556,11 @@ export function TextRow({
   placeholder?: string;
 }) {
   return (
-    <div className="flex items-center gap-2">
+    <label className="flex items-center gap-2">
       <span className="w-14 shrink-0 text-[12px] text-muted">{label}</span>
       <input className={clsx(inputCls, "h-8 py-1 text-[13px]")} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
       <Counter value={value} limit={limit} />
-    </div>
+    </label>
   );
 }
 

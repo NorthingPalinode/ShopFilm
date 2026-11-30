@@ -12,7 +12,7 @@ export default function AppShell() {
   const { pathname } = useLocation();
   const [modelsOpen, setModelsOpen] = useState(false);
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
-  const providers = useQuery({ queryKey: ["providers"], queryFn: api.providers });
+  const models = useQuery({ queryKey: ["models"], queryFn: api.models });
   const shop = useQuery({ queryKey: ["shop"], queryFn: api.shop });
   const projects = useQuery({
     queryKey: ["projects"],
@@ -21,8 +21,12 @@ export default function AppShell() {
   });
   const recentList = (projects.data ?? []).slice(0, 3);
   const totalWorks = projects.data?.length ?? 0;
-  const mock = Object.entries(providers.data ?? {}).filter(([slot, item]) => slot !== "tts" && item.is_mock);
-  const videoModel = providers.data?.video?.model;
+  const registry = models.data;
+  const currentVideo = registry?.slots.video.find((profile) => profile.id === registry.active.video);
+  const mock = import.meta.env.DEV && registry && (["llm", "image", "video"] as const).some(
+    (slot) => registry.slots[slot].some((profile) => profile.id === registry.active[slot] && profile.is_mock),
+  );
+  const videoModel = currentVideo?.is_mock ? null : currentVideo?.label;
   const shopName = shop.data?.name?.trim();
   const shopColor = shop.data?.brand_color || "#8F4431";
 
@@ -86,8 +90,8 @@ export default function AppShell() {
             <span className="min-w-0 flex-1 text-left">
               <b className="block truncate">模型中心</b>
               <small className="studio-rail-status">
-                <i className={`studio-dot ${mock.length > 0 ? "studio-dot-run" : "studio-dot-ok"}`} aria-hidden="true" />
-                <span className="truncate">{mock.length > 0 ? "部分为 Mock" : (videoModel || "模型已就绪")}</span>
+                <i className={`studio-dot ${mock ? "studio-dot-run" : "studio-dot-ok"}`} aria-hidden="true" />
+                <span className="min-w-0 truncate">{mock ? "部分为 Mock" : (videoModel || "模型配置")}</span>
               </small>
             </span>
             <ChevronRight className="size-4 text-muted" />
@@ -115,7 +119,7 @@ export default function AppShell() {
         </div>
       </header>
       <div className="min-w-0">
-        {mock.length > 0 && <div className="bg-accent-soft px-4 py-1 text-center text-xs text-secondary">开发模式 · 部分环节为 MOCK，产物带 MOCK 水印。</div>}
+        {mock && <div className="bg-accent-soft px-4 py-1 text-center text-xs text-secondary">开发模式 · 部分环节为 MOCK，产物带 MOCK 水印。</div>}
         <Suspense fallback={<main className="app-width py-8"><p className="studio-message" role="status"><Spinner /> 正在加载页面…</p></main>}>
           <Outlet />
         </Suspense>
