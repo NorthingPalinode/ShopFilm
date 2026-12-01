@@ -2,6 +2,8 @@ import { ArrowRight, Play, Sparkles, X } from "lucide-react";
 import { useRef } from "react";
 import { Link } from "react-router-dom";
 
+const lattePoster = "/home/dawn-latte-poster.webp";
+
 export function HomeShowcase() {
   const dialog = useRef<HTMLDialogElement>(null);
   const player = useRef<HTMLVideoElement>(null);
@@ -28,21 +30,24 @@ export function HomeShowcase() {
       </div>
 
       <div className="dashboard-showcase">
-        <img src="/home/cafe-counter.webp" alt="" fetchPriority="high" width={1440} height={810} />
-        <button type="button" className="dashboard-showcase-caption" onClick={playSample} aria-label="播放冰抹茶拿铁样片">
+        <div className="dashboard-showcase-art">
+          <img src={lattePoster} alt="暮光拿铁。一杯好咖啡，也是一种生活节奏。日暮咖啡馆 · DAWN COFFEE"
+            fetchPriority="high" width={1672} height={941} />
+        </div>
+        <button type="button" className="dashboard-showcase-caption" onClick={playSample} aria-label="播放日暮咖啡馆小店样片">
           <span className="dashboard-showcase-play"><Play aria-hidden="true" /></span>
-          <span><strong>小店宣传片样片</strong><small>冰抹茶拿铁 · 竖屏</small></span>
-          <span className="dashboard-showcase-duration">0:20</span>
+          <span><strong>日暮咖啡馆小店样片</strong><small>暮光拿铁 · 横屏</small></span>
+          <span className="dashboard-showcase-duration">0:25</span>
         </button>
       </div>
 
       <dialog ref={dialog} className="dashboard-sample-dialog" aria-labelledby="dashboard-sample-title" onClose={() => player.current?.pause()}>
         <div className="dashboard-sample-head">
-          <h2 id="dashboard-sample-title">冰抹茶拿铁样片</h2>
+          <h2 id="dashboard-sample-title">暮光拿铁</h2>
           <button type="button" aria-label="关闭样片" onClick={() => dialog.current?.close()}><X aria-hidden="true" /></button>
         </div>
-        <video ref={player} controls playsInline preload="none" poster="/home/matcha-poster.jpg"
-          aria-label="冰抹茶拿铁样片" src="/home/matcha-showcase.mp4" />
+        <video ref={player} controls playsInline preload="none" poster={lattePoster} width={1280} height={720}
+          aria-label="暮光拿铁样片" src="/home/dawn-latte-showcase.mp4?v=2" />
       </dialog>
     </section>
   );
