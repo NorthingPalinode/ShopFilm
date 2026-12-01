@@ -19,7 +19,7 @@ from sqlalchemy import select
 from ..config import STORAGE_DIR, settings
 from ..db import session_scope
 from ..models import CreativeBrief, ExportJob, GenerationTask, MediaAsset, Project, Shot, new_id, now
-from . import director, journal, product_photo, shop, shot_recipes, video_qc
+from . import director, journal, process_qc, product_photo, shop, shot_recipes, video_qc
 from .archive import archive_media
 from .media import abs_path, register_asset, rel, short_hash
 from .overlay import ensure_overlay, overlay_has_content
@@ -146,7 +146,7 @@ class Worker:
             return None
         if (t.params or {}).get("submission_needs_confirmation"):
             raise VideoSubmissionUncertain(SUBMISSION_UNCERTAIN)
-        if not t.external_task_id:
+        if not t.external_task_id or (t.params or {}).get("process_qc_rejected"):
             return None
         t.status, t.error_message, t.finished_at = "pending", "", None
         db.commit()
@@ -200,7 +200,9 @@ class Worker:
                 t = db.get(GenerationTask, task_id)
                 if t:
                     message = str(e)[:1000]
-                    if t.task_kind == "video" and not t.external_task_id and (
+                    if isinstance(e, process_qc.ProcessMismatch):
+                        t.params = {**(t.params or {}), "process_qc_rejected": True}
+                    if t.task_kind == "video" and not t.external_task_id and not isinstance(e, process_qc.ProcessCheckError) and (
                         isinstance(e, VideoSubmissionUncertain) or (
                             t.status == "running"
                             and not isinstance(e, (VideoSubmissionRejected, httpx.ConnectError, httpx.ConnectTimeout))
@@ -238,6 +240,7 @@ class Worker:
             n = max(1, int((t.params or {}).get("candidates", settings.keyframe_candidates)))
             outs = [STORAGE_DIR / "keyframes" / f"{shot.id}_v{t.version_no}_c{k}.png" for k in range(n)]
             retry_path = STORAGE_DIR / "keyframes" / f"{shot.id}_v{t.version_no}_angle.png"
+            process_path = retry_path.with_name(f"{shot.id}_v{t.version_no}_process.png")
             retry_angle = (t.params or {}).get("variety_retry_angle", "")
             source_hash = keyframe_hash(shot, style)
             shot_snapshot = Shot(title=shot.title, recipe=shot.recipe, visual_description_zh=shot.visual_description_zh)
@@ -246,6 +249,8 @@ class Worker:
             product_name = proj.brief.name if proj.brief else ""
             template_id = (t.params or {}).get("template_id", proj.template_id)
             pack = shot_recipes.pack_for(proj.brief)
+            recipe = shot_recipes.get(shot.recipe)
+            liquid_rule = recipe.liquid_path if recipe and not provider.is_mock else None
         # A recovered task can reuse fully written candidates from before the restart.
         pending = [(k, o) for k, o in enumerate(outs) if not frame_qa.readable_keyframe(o)]
         generation_refs = refs
@@ -276,6 +281,16 @@ class Worker:
         ok = [o for o in outs if o not in errors and frame_qa.readable_keyframe(o)]
         if not ok:
             raise next(iter(errors.values()), RuntimeError("生图模型未返回可用图片"))
+        if liquid_rule:
+            ok = await process_qc.filter_keyframes(ok, liquid_rule)
+            if not ok:
+                if not frame_qa.readable_keyframe(process_path):
+                    correction = "修正首帧：来源、液流与接收位置必须完整入画并清晰可辨。" + liquid_rule.instruction
+                    await provider.generate(f"{prompt}\n{correction}", generation_refs, process_path, {**ctx, "variant": n})
+                if frame_qa.readable_keyframe(process_path):
+                    ok = await process_qc.filter_keyframes([process_path], liquid_rule)
+            if not ok:
+                raise process_qc.ProcessMismatch("首帧工艺质检未通过，出液口、液流或接收位置与配方不一致。请重绘首帧。")
         critic = None
         if not provider.is_mock or len(ok) > 1 or refs:
             critic = await critique_keyframes(refs[0] if refs else None, ok, shot_snapshot, anchors)
@@ -311,7 +326,13 @@ class Worker:
                         await provider.generate(alternate, generation_refs, retry_path, {**ctx, "variant": n})
                     except Exception:
                         log.warning("keyframe angle retry failed for task %s", task_id)
-                if retry_angle and frame_qa.readable_keyframe(retry_path):
+                retry_usable = bool(retry_angle and frame_qa.readable_keyframe(retry_path))
+                if retry_usable and liquid_rule:
+                    try:
+                        retry_usable = bool(await process_qc.filter_keyframes([retry_path], liquid_rule))
+                    except process_qc.ProcessCheckError:
+                        retry_usable = False
+                if retry_usable:
                     retry_index = len(ok)
                     ok.append(retry_path)
                     if frame_qa.duplicate_keyframes([retry_path], list(selected), same_reference):
@@ -337,6 +358,8 @@ class Worker:
                 assets = [register_asset(db, t.project_id, "keyframe", o, provider.name, provider.is_mock) for o in ok]
                 t.params = {**(t.params or {}), "candidates": [a.id for a in assets], "critic": critic,
                             "similar_candidates": sorted(duplicates)}
+                if liquid_rule:
+                    t.params = {**t.params, "liquid_path_checked": liquid_rule.instruction}
                 if retry_angle and ok[best] == retry_path:
                     t.params = {**t.params, "selected_camera_angle": retry_angle}
                 t.status, t.result_asset_id, t.finished_at = "succeeded", assets[best].id, now()
@@ -356,7 +379,7 @@ class Worker:
             if t.status == "pending" and not t.external_task_id and not t.user_feedback_zh:
                 # Autopilot uses the same enqueue path for a fresh shot and a previously failed one.
                 prior = _latest_video(db, t.shot_id, before_version=t.version_no)
-                if prior and prior.status == "failed":
+                if prior and prior.status == "failed" and not (prior.params or {}).get("process_qc_rejected"):
                     if (prior.params or {}).get("submission_needs_confirmation"):
                         raise VideoSubmissionUncertain(SUBMISSION_UNCERTAIN)
                     if prior.external_task_id:
@@ -368,22 +391,35 @@ class Worker:
                         db.commit()
             params = t.params or {}
             provider = get_video_provider(params.get("profile_id"), params.get("resolution"))
+            shot = db.get(Shot, t.shot_id)
+            recipe = shot_recipes.get(shot.recipe)
+            liquid_rule = recipe.liquid_path if recipe and not provider.is_mock else None
+            retained_seconds = float(params.get("duration") or shot.timeline_duration)
             ext_id = t.external_task_id
             if ext_id and ((t.provider and t.provider != provider.name) or (t.model_name and t.model_name != provider.model)):
                 raise RuntimeError("原视频模型配置已变更，请恢复原配置后重试查询。")
             first = last = None
+            checked_keyframe = False
             if not ext_id:
                 first_id, last_id = t.input_keyframe_asset_id, params.get("last_frame_asset_id")
                 first = abs_path(db.get(MediaAsset, first_id)) if first_id else None
                 if not first or not first.exists():
                     raise RuntimeError("首帧图不存在，请先生成首帧")
                 last = abs_path(db.get(MediaAsset, last_id)) if last_id else None
+                if liquid_rule:
+                    verified = db.scalar(select(GenerationTask).where(
+                        GenerationTask.shot_id == shot.id, GenerationTask.task_kind == "keyframe",
+                        GenerationTask.status == "succeeded", GenerationTask.result_asset_id == first_id,
+                    ))
+                    checked_keyframe = bool(verified and (verified.params or {}).get("liquid_path_checked") == liquid_rule.instruction)
             gen_dur = params.get("gen_duration", 5)
             if t.status != "running":
                 t.status, t.started_at = "running", now()
             t.provider, t.model_name = provider.name, provider.model
             prompt, seed = t.prompt_used, t.seed
         if not ext_id:
+            if liquid_rule and not checked_keyframe and not await process_qc.filter_keyframes([first], liquid_rule):
+                raise process_qc.ProcessMismatch("当前首帧的出液口、液流或接收位置不符合工艺配方，请先重绘首帧。")
             ext_id = await provider.submit(prompt, first, last, gen_dur, seed, generate_audio=bool(params.get("audio_requested")))
             if not ext_id:
                 raise VideoSubmissionUncertain(SUBMISSION_UNCERTAIN)
@@ -413,6 +449,8 @@ class Worker:
             t = db.get(GenerationTask, task_id)
             out = STORAGE_DIR / "videos" / f"{t.shot_id}_v{t.version_no}.mp4"
         await provider.fetch(res.result_url, out)  # persist immediately; remote URLs expire
+        if liquid_rule:
+            await process_qc.verify_video(out, liquid_rule, retained_seconds)
         with session_scope() as db:
             t = db.get(GenerationTask, task_id)
             asset = register_asset(db, t.project_id, "video_clip", out, provider.name, provider.is_mock)

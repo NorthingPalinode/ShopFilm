@@ -16,6 +16,17 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class LiquidPath:
+    source: str
+    flow: str
+    destination: str
+
+    @property
+    def instruction(self) -> str:
+        return f"液体来源：{self.source}。流动路径：{self.flow}。落点：{self.destination}。"
+
+
+@dataclass(frozen=True)
 class Recipe:
     id: str
     name: str                 # short Chinese name shown to the merchant
@@ -35,6 +46,7 @@ class Recipe:
     min_shots: int = 0
     crop: bool = False        # product reference is used but only part of it is visible
     angle: str = "平视"        # viewpoint in the first frame, independent of camera movement
+    liquid_path: LiquidPath | None = None
 
 
 R = Recipe
@@ -116,11 +128,15 @@ MATCHA_WHISK = R(
 )
 BREW_EXTRACT = R(
     "brew_extract", "现萃浓香", ("process",), "none", "微距特写", "缓慢推近",
-    "深琥珀色浓缩咖啡伴随绵密金色油脂从萃取口缓缓流出落入杯中，细腻气泡和油脂层逐渐丰盈",
-    "浓缩咖啡表面覆着一层细腻明亮的金色油脂，光影通透",
-    "商业咖啡微距特写：平视萃取口，机身和接液杯大部分出画。两道深琥珀色浓缩咖啡从萃取口流出，侧逆光打亮液流，背景柔和虚化",
-    "浓醇的浓缩咖啡液伴随绵密金色油脂持续缓缓流出，液面轻轻泛起细泡，微距镜头平稳缓慢推近，柔光映亮液流光泽",
+    "一股深琥珀色浓缩咖啡从单嘴手柄中央的短金属出液嘴平稳垂落，注入正下方的透明小量杯，液面浮起细腻金色油脂",
+    "咖啡沿同一路径变细并自然滴落，杯里已接到少量金色油脂覆盖的浓缩咖啡",
+    "商业咖啡微距特写，从侧前方平视，清楚拍到咖啡机手柄底部凸出的单个短金属出液嘴。"
+    "一股深琥珀色浓缩咖啡从出液嘴末端垂直落入正下方的透明小量杯，焦点落在嘴口与液流，侧逆光和柔焦吧台背景",
+    "单个出液嘴保持原有结构，只有一股咖啡液从同一嘴口落入小量杯，液流不分叉，收尾沿原路径变细或滴落，液面泛起细泡。镜头平稳微推",
     "现制工艺", hook=True, needs="coffee", sfx_hint="浓缩咖啡萃取缓缓流出的细腻水流声",
+    liquid_path=LiquidPath("咖啡机手柄中央只有一个独立的金属出液嘴，嘴口清晰可见",
+                           "萃取时只有一股咖啡从该嘴口沿重力方向垂落，收势允许同一路径上的液柱变细或变成自然滴落的液滴",
+                           "正下方一个透明小量杯，浓缩咖啡落入杯内，接触液面后允许出现泡沫与涟漪"),
 )
 FRESH_PREP = R(
     "fresh_prep", "鲜果现切", ("process",), "none", "微距特写", "缓慢平移",
@@ -137,6 +153,9 @@ POUR_LAYER = R(
     "商业饮品制作过程特写：阳光洒满的浅色石面吧台上，透明玻璃杯中盛着冰牛奶与大块透明冰块，画面右上方一只温润米白带嘴陶碗正倾斜着将浓郁上层饮品液淋在冰块上，液体顺着冰块渗入牛奶晕开云雾般的自然分层，背景咖啡馆虚化",
     "陶碗持续稳定地将鲜亮饮品液淋在透明冰块上，液体沿冰块流下并渗入冷牛奶中，自然晕染翻涌出浓郁美丽的云雾渐变分层并伴随细小气泡，镜头平稳微推，流动真实自然",
     "分层过程", hook=True, needs="layered", sfx_hint="饮品缓缓淋过冰块倒入玻璃杯的清脆水流声", angle="斜俯拍 45°",
+    liquid_path=LiquidPath("同一只倾斜的带嘴小倒杯，嘴口可见",
+                           "上层饮品液从杯嘴落下，接触冰块之前只有一股液流，倒完可沿同一路径变细成滴",
+                           "同一个玻璃杯内的冰块与基底液，接触后允许沿冰块分散和在杯内晕染"),
 )
 BAR_HERO = R(
     "bar_hero", "吧台主角亮相", ("hero", "process"), "product", "中近景", "小幅弧线推近",
@@ -162,6 +181,9 @@ BROWN_SUGAR_DRIP = R(
     "平视空透明杯内壁的局部微距，透过杯壁看见清晰的琥珀色糖纹，一滴较厚的糖浆正要往下走，杯口和杯底出画",
     "固定微距只跟随一滴浓稠黑糖缓慢下滑，已有糖纹和杯壁保持静止，侧光勾勒糖浆的厚度",
     "黑糖挂壁工艺", hook=True, needs="brown_sugar_tea",
+    liquid_path=LiquidPath("透明杯内壁上一滴已附着的黑糖浆",
+                           "只有这一滴浓稠黑糖沿同一段内壁往下延展，原有糖纹静止",
+                           "始终贴在同一杯子的内壁，没有新增悬空液流或容器"),
 )
 PEARL_DROP = R(
     "pearl_drop", "珍珠落入杯底", ("process",), "none", "特写", "固定机位",
@@ -175,9 +197,12 @@ MILK_MARBLING = R(
     "milk_marbling", "鲜奶注入形成大理石纹", ("process",), "none", "特写", "固定机位",
     "一股细细的鲜奶注入挂有黑糖浆的透明杯，在接触黑糖的地方形成局部浅棕色大理石纹",
     "奶白色液面稳定，杯壁保留自然的深色糖纹",
-    "从上方斜拍透明杯内一侧，杯缘从边缘入画。一股细白鲜奶已接触琥珀色黑糖浆，交界处出现浅棕色大理石纹，只见注奶过程和局部杯壁",
+    "从上方斜拍透明杯内一侧，杯缘从边缘入画，同时看见上方小奶壶的嘴口。一股细白鲜奶已接触琥珀色黑糖浆，交界处出现浅棕色大理石纹",
     "一股细白鲜奶连续注入，只有液体局部交融形成大理石纹，杯子和镜头固定，鲜奶与黑糖浆保留各自的稠度",
     "鲜奶晕染工艺", hook=True, needs="black_sugar_milk", angle="斜俯拍 45°",
+    liquid_path=LiquidPath("上方一只小奶壶的嘴口清晰可见",
+                           "一股细白鲜奶从同一壶嘴向下，入杯前不分叉，倒完可沿同一路径变细成滴",
+                           "同一只挂有黑糖浆的透明杯，只有鲜奶着落处形成局部大理石纹"),
 )
 MILK_TEA_ICE_DROP = R(
     "milk_tea_ice_drop", "制作时冰块落杯", ("process",), "none", "特写", "固定机位",

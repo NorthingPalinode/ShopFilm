@@ -39,10 +39,10 @@ os.environ["MOCK_VIDEO_DELAY_SEC"] = "0"
 
 from app.db import Base, engine, session_scope
 from app.main import app
-from app.models import CreativeBrief, GenerationTask, MediaAsset, now
-from app.services import critic, director, ops, render, shop, shot_recipes, subtitles, templates, video_qc
+from app.models import CreativeBrief, GenerationTask, MediaAsset, Shot, now
+from app.services import critic, director, ops, process_qc, render, shop, shot_recipes, subtitles, templates, video_qc
 from app.services.bootstrap_assets import SFX_SPECS, sfx_path
-from app.services.media import probe, run_ffmpeg
+from app.services.media import probe, register_asset, run_ffmpeg
 from app.services.model_registry import ModelProfile
 from app.services.providers import video
 from app.services.providers.image import MockImage
@@ -212,6 +212,77 @@ class DrinkChecks(unittest.TestCase):
             self.assertEqual(tasks[0].started_at, previous_start.replace(tzinfo=None))
             asset = db.get(MediaAsset, tasks[0].result_asset_id)
             self.assertEqual(STORAGE / asset.local_path, saved)
+
+    def test_liquid_paths_consistent_across_generation_and_review(self):
+        recipes = (shot_recipes.BREW_EXTRACT, shot_recipes.POUR_LAYER, shot_recipes.MILK_MARBLING, shot_recipes.BROWN_SUGAR_DRIP)
+        conflicting = "两股液流从双嘴同时流出"
+        for recipe in recipes:
+            with self.subTest(recipe=recipe.id):
+                shot = SimpleNamespace(recipe=recipe.id, camera_scale=recipe.scale, camera_movement=recipe.camera,
+                                       shot_type="process", ref_mode="none", ref_asset_id=None, timeline_duration=4,
+                                       primary_action=conflicting, end_state=conflicting, visual_description_zh=conflicting,
+                                       keyframe_prompt=conflicting, video_prompt=conflicting)
+                for prompt in (director.keyframe_prompt(shot, {}), director.video_prompt(shot, {}, generated_seconds=5)):
+                    self.assertIn(recipe.liquid_path.instruction, prompt)
+                    self.assertNotIn(conflicting, prompt)
+        first, second = Path("first.png"), Path("second.png")
+        valid = process_qc.FrameCheck(index=2, source_matches=True, flow_matches=True, destination_matches=True, issue="")
+        invalid = valid.model_copy(update={"index": 1, "flow_matches": False, "issue": "两股液流"})
+        returned = process_qc.ProcessReview(frames=[valid, invalid])
+        with patch.object(process_qc, "get_llm_profile", return_value=SimpleNamespace(is_mock=False)), patch.object(
+            process_qc, "llm_json", new_callable=AsyncMock, return_value=returned
+        ) as vision:
+            rule = shot_recipes.BREW_EXTRACT.liquid_path
+            self.assertEqual(asyncio.run(process_qc.filter_keyframes([first, second], rule)), [second])
+            self.assertIn(rule.instruction, vision.call_args.args[2])
+            vision.return_value = process_qc.ProcessReview(frames=[valid])
+            with self.assertRaises(process_qc.ProcessCheckError):
+                asyncio.run(process_qc.filter_keyframes([first, second], rule))
+
+    def test_rejected_liquid_video_is_never_activated_or_resumed(self):
+        Base.metadata.create_all(engine)
+        with session_scope() as db:
+            project = ops.create_project(db)
+            concept = CreativeBrief(project_id=project.id, title="液流质检", style_bible={})
+            db.add(concept)
+            first = STORAGE / "keyframes" / "liquid-qc-test.png"
+            first.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (32, 48), "#6d7b52").save(first)
+            asset = register_asset(db, project.id, "keyframe", first, "test")
+            shot = Shot(project_id=project.id, concept_id=concept.id, order_index=0, shot_type="process",
+                        recipe=shot_recipes.BREW_EXTRACT.id, keyframe_asset_id=asset.id)
+            db.add(shot)
+            db.flush()
+            task = GenerationTask(project_id=project.id, shot_id=shot.id, task_kind="video",
+                                  input_keyframe_asset_id=asset.id, params={"duration": 4})
+            db.add(task)
+            db.flush()
+            project_id, shot_id, task_id = project.id, shot.id, task.id
+        provider = SimpleNamespace(name="test", model="test", is_mock=False,
+                                   submit=AsyncMock(side_effect=["upstream-1", "upstream-2"]),
+                                   poll=AsyncMock(return_value=video.PollResult("succeeded", result_url="test-video")),
+                                   fetch=AsyncMock())
+        worker = Worker()
+        with patch("app.services.worker.get_video_provider", return_value=provider), patch.object(
+            process_qc, "filter_keyframes", new_callable=AsyncMock, return_value=[first]
+        ), patch.object(process_qc, "verify_video", new_callable=AsyncMock,
+                        side_effect=process_qc.ProcessMismatch("两股液流")) as verify:
+            asyncio.run(worker._run_task(task_id))
+            with session_scope() as db:
+                task = db.get(GenerationTask, task_id)
+                self.assertEqual(task.status, "failed")
+                self.assertTrue(task.params["process_qc_rejected"])
+                self.assertIsNone(task.result_asset_id)
+                self.assertIsNone(db.get(Shot, shot_id).active_video_task_id)
+                self.assertIsNone(worker.resume_video(db, shot_id))
+                retry = GenerationTask(project_id=project_id, shot_id=shot_id, task_kind="video", version_no=2,
+                                       input_keyframe_asset_id=db.get(Shot, shot_id).keyframe_asset_id)
+                db.add(retry)
+                db.flush()
+                retry_id = retry.id
+            asyncio.run(worker._run_task(retry_id))
+            self.assertEqual(verify.await_count, 2)
+            self.assertEqual(provider.submit.await_count, 2)
 
     def inspect(self, path: Path) -> dict:
         if shutil.which(self.ffprobe) or Path(self.ffprobe).is_file():

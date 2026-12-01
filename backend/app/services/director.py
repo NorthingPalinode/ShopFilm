@@ -648,7 +648,7 @@ def _apply_drink_frames(shots: list[dict], brief, *, preserve_custom: bool = Fal
             parts = [p for p in (brief.name, "、".join((brief.ingredients or [])[:2])) if p]
             ingredient = "（" + "，".join(parts) + "）" if parts else ""
         default_frame = recipe.frame + (f"。可见原料或饮品特征：{ingredient}" if ingredient else "")
-        if preserve_custom:
+        if preserve_custom and recipe is not shot_recipes.BREW_EXTRACT:
             vis = (shot.get("visual_description_zh") or "").strip()
             kp = (shot.get("keyframe_prompt") or "").strip()
             vp = (shot.get("video_prompt") or "").strip()
@@ -832,6 +832,9 @@ def _mock_storyboard_base(brief, concept) -> list[dict]:
 
 
 # ================================================================ prompts
+_MULTIPLE_LIQUID_STREAMS = re.compile(r"(?:两|二|双|2)\s*(?:股|道|条|束|嘴|孔)|double[- ]spout|two\s+streams", re.IGNORECASE)
+
+
 def keyframe_prompt(shot, style: dict, anchors: str = "") -> str:
     recipe = shot_recipes.get(getattr(shot, "recipe", ""))
     composition = _keyframe_composition(shot, recipe)
@@ -854,10 +857,11 @@ def keyframe_prompt(shot, style: dict, anchors: str = "") -> str:
         " Composition: product in the lower half of the frame, upper 45% is clean bright uncluttered background."
         if getattr(shot, "shot_type", "") == "outro" else ""
     )
-    # The Chinese description is what the merchant edits; it is authoritative for the scene.
+    details = f"画面素材：{shot.visual_description_zh}。\n{shot.keyframe_prompt}."
+    if recipe and recipe.liquid_path and _MULTIPLE_LIQUID_STREAMS.search(details):
+        details = ""
     return (
-        f"{composition}\n画面素材：{shot.visual_description_zh}。\n"
-        f"{shot.keyframe_prompt}."
+        f"{composition}\n{details}"
         f" Lighting: {style.get('lighting', '')}. Look: {style.get('camera', '')}.{set_line}{outro}"
         f"{keep} Vertical 9:16 commercial food photography, crisp natural daylight, shallow depth of field. Clean image without any text, letters, logo or watermark."
     )
@@ -873,6 +877,8 @@ def _keyframe_composition(shot, recipe: shot_recipes.Recipe | None) -> str:
     directions += f"首帧构图：{frame.rstrip('。')}。"
     if recipe and recipe.id in shot_recipes.HAND_SHOTS:
         directions += "首帧必须可见一只自然的手与商品接触，手和商品的相对姿态按首帧构图。"
+    if recipe and recipe.liquid_path:
+        directions += recipe.liquid_path.instruction + "以上液流规则优先于后续场景说明。"
     return directions + "使用上述机位、景别与动作瞬间，后文仅补充原料、布景与光线。"
 
 
@@ -931,8 +937,9 @@ def video_prompt(shot, style: dict, anchors: str = "", feedback: str = "", *, ge
     product = getattr(shot, "ref_mode", "product") == "product" and bool(shot.ref_asset_id)
     r = shot_recipes.get(getattr(shot, "recipe", ""))
     splash = bool(r and r.id in shot_recipes.DRINK_HOOKS)
-    action = (getattr(shot, "primary_action", "") or shot.visual_description_zh).rstrip("。")
-    end_state = (getattr(shot, "end_state", "") or "").rstrip("。")
+    liquid_path = r.liquid_path if r else None
+    action = (r.action if liquid_path else getattr(shot, "primary_action", "") or shot.visual_description_zh).rstrip("。")
+    end_state = (r.end_state if liquid_path else getattr(shot, "end_state", "") or "").rstrip("。")
     lines = [
         ("为图片1中的商品生成视频，商品外观以图片1为准。" + (f"外观要点：{anchors.rstrip('。')}。" if anchors else "")) if product
         else "根据首帧画面生成视频。",
@@ -958,6 +965,8 @@ def video_prompt(shot, style: dict, anchors: str = "", feedback: str = "", *, ge
     if r:
         # Combine recipe-tested physics with any custom LLM motion details so videos stay both dynamic and reliable.
         custom_vp = (shot.video_prompt or "").strip()
+        if liquid_path and _MULTIPLE_LIQUID_STREAMS.search(custom_vp):
+            custom_vp = ""
         if custom_vp and custom_vp != r.motion.strip() and (not product or r.id in shot_recipes.CRAFT_HOOKS):
             motion = f"{r.motion.rstrip('。')}。细节补充：{custom_vp.rstrip('。')}"
         else:
@@ -968,6 +977,8 @@ def video_prompt(shot, style: dict, anchors: str = "", feedback: str = "", *, ge
     if feedback.strip():
         # re-take requested by the merchant or by video QC; must win over the recipe defaults
         lines.append(f"本次重拍的修改意见（优先满足）：{feedback.strip().rstrip('。')}。")
+    if liquid_path:
+        lines.append(f"全程保持物理连贯，以下规则优先：{liquid_path.instruction}")
     lines.append("画面干净，没有任何文字、字幕、Logo 和水印。")
     if shot.video_prompt and not r:
         lines.append(f"Motion reference: {shot.video_prompt.strip().rstrip('.')}.")
