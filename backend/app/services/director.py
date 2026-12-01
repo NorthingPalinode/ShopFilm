@@ -521,6 +521,16 @@ async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bo
     target = narration_target(count, max_duration)
     facts = json.dumps(brief_dict(brief), ensure_ascii=False)
     style = json.dumps(concept.style_bible, ensure_ascii=False)
+    offer = "，".join(value for value in (brief.price_text, brief.promo_text) if value)
+    offer_instruction = (
+        "已锁定的价格和优惠只在成品高光镜头说一次。价格用阿拉伯数字，严格沿用锁定事实。"
+        if offer else "没有锁定价格或优惠，全片口播与字幕只描述商品，不报价或暗示促销。"
+    )
+    fallback_lines = {
+        "process": "来看看商品的细节",
+        "hero": f"{brief.name or '这款新品'}，{offer or '欢迎试试'}",
+        "outro": "路过小店，进来坐坐",
+    }
     used_llm = False
     if _use_real_llm():
         out = await llm_json(
@@ -543,9 +553,9 @@ async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bo
             + ("这是纯音效版。narration_text 与 subtitle_text 留空；除收尾外，每镜 overlay_badge_text 只放 3–5 字的真实卖点或价格。"
                if sound_only else
             "每镜 narration_text（口播）与 subtitle_text（字幕）必须一致，且有口播版不要加多余的左上角贴片（overlay_badge_text 全部留空）。"
-            f"每幕口播约 {target} 字（不计标点），像真实小店老板自然安利，按「生活痛点/现制钩子 → 制作工艺与分层/口感卖点 → 真实颜值与价格 → 轻松到店邀请」递进，相邻镜头自然接续。"
-            "价格与优惠在全片口播里只说一次（放在成品高光镜头），且与锁定事实一致，价格用阿拉伯数字写（如“22元”）；收尾镜头会自动叠加精致价格信息卡，"
-            "所以收尾口播改成一句自然亲切的到店邀请（如“路过的话，进来喝一杯吧”）。冰块或果片落入饮品的开场钩子只安排 2 秒，口播控制在 6 字左右。")
+            f"每幕口播约 {target} 字（不计标点），像真实小店老板自然安利，按「生活痛点/现制钩子 → 制作工艺与分层/口感卖点 → 成品展示 → 轻松到店邀请」递进，相邻镜头自然接续。"
+            + offer_instruction + "收尾口播用一句自然亲切的到店邀请（如“路过的话，进来喝一杯吧”）。"
+            "冰块或果片落入饮品的开场钩子只安排 2 秒，口播控制在 6 字左右。")
             + "set_zh 写全片统一的整体氛围、主光来向和材质基调（一句中文），遵循 Style Bible，允许不同镜头切换吧台/窗边/桌面等机位角度。"
             "photo_elements_zh 写画面中来自商家照片的元素，ai_elements_zh 写 AI 补充的场景或工艺元素。"
             "【镜头动作库】每个镜头必须从下面的动作库里选一个 recipe（填 id），"
@@ -591,10 +601,9 @@ async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bo
     for i, s in enumerate(shots):
         s["duration_sec"] = lengths[i]
         raw_line = s.get("narration_text") or s.get("subtitle_text") or ""
-        unified_line = clip_text(_remove_unconfirmed_demo_shop(raw_line, brief),
-                                 8 if i == 0 and short else min(NARRATION_LIMIT, target + 8))
-        s["narration_text"] = unified_line
-        s["subtitle_text"] = unified_line
+        limit = 8 if i == 0 and short else min(NARRATION_LIMIT, target + 8)
+        unified_line = "" if sound_only else _checked_storyboard_line(raw_line, fallback_lines[s["shot_type"]], brief, limit)
+        s["narration_text"] = s["subtitle_text"] = unified_line
         if not sound_only:
             s["overlay_badge_text"] = ""
         if s["shot_type"] not in ("process", "hero", "outro"):
@@ -614,9 +623,6 @@ async def generate_storyboard(brief, concept, shot_count: int = 4, has_photo: bo
                 s["primary_action"] = "光线在杯身上缓缓流动，成品轻轻反光" if s["shot_type"] == "hero" else "镜头缓慢拉远，桌面与窗边环境逐渐露出"
             if _ALTERS_PRODUCT_RE.search(s.get("end_state") or ""):
                 s["end_state"] = "成品完整居中，外观与商家照片一致" if s["shot_type"] == "hero" else "成品位于画面下半部，上方留出干净背景"
-        # "二十二块" -> "22块": the subtitle shows digits, keyword highlight and fact checks match the brief
-        line = _digit_price(s["narration_text"], brief)
-        s["narration_text"] = s["subtitle_text"] = line
     _dedupe_price_line(shots, brief)
     for s in shots:
         sub = s.get("subtitle_text") or ""
@@ -712,6 +718,14 @@ def _digit_price(text: str, brief) -> str:
     for cn in sorted(_cn_int(int(num)), key=len, reverse=True):
         text = re.sub(f"{cn}(?=[块元])", num, text)
     return text
+
+
+def _checked_storyboard_line(text: str, fallback: str, brief, limit: int) -> str:
+    for candidate in (text, fallback):
+        line = _digit_price(_remove_unconfirmed_demo_shop(candidate, brief), brief).strip()
+        if line and not fact_issues(line, brief.price_text, brief.promo_text) and not find_extreme_words(line):
+            return clip_text(line, limit)
+    return "欢迎到店看看"
 
 
 def _mentions_offer(text: str, brief) -> bool:

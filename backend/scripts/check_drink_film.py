@@ -340,6 +340,33 @@ class DrinkChecks(unittest.TestCase):
 
         asyncio.run(build())
 
+    def test_generated_storyboard_never_passes_unlocked_offer_to_narration(self):
+        async def build():
+            b = brief("冰美式咖啡", "透明外带杯、圆拱杯盖、黑色吸管")
+            concept = SimpleNamespace(title="冰美式上新", theme="新品", hook="现萃一杯", script_summary="介绍冰美式咖啡",
+                                      style_bible={})
+            for locked, proposed, expected in (
+                ("", "冰爽顺口，这杯只要22元。", "冰美式咖啡，欢迎试试"),
+                ("16元", "冰爽顺口，第二杯半价。", "冰美式咖啡，16元"),
+                ("16元", "冰爽顺口，这杯十六元。", "冰爽顺口，这杯16元。"),
+            ):
+                with self.subTest(locked=locked, proposed=proposed):
+                    b.price_text = locked
+                    defaults, _ = await director.generate_storyboard(b, concept, 3)
+                    defaults[1].update(narration_text=proposed, subtitle_text="22元", keywords=["22元"])
+                    fixture = director.StoryboardOut(shots=defaults)
+                    with patch.object(director, "_use_real_llm", return_value=True), patch.object(
+                        director, "llm_json", new_callable=AsyncMock, return_value=fixture
+                    ) as llm:
+                        shots, _ = await director.generate_storyboard(b, concept, 3, aspect_ratio="16:9")
+                    self.assertNotIn("22元", llm.call_args.args[2])
+                    self.assertEqual(shots[1]["narration_text"], expected)
+                    self.assertEqual(shots[1]["subtitle_text"], expected)
+                    self.assertEqual(shots[1]["keywords"], [])
+                    self.assertTrue(all(not director.fact_issues(s["narration_text"], locked, "") for s in shots))
+
+        asyncio.run(build())
+
     def test_recipe_catalog_and_non_drink_storyboards(self):
         response = TestClient(app, client=("127.0.0.1", 50000)).get("/api/recipes")
         self.assertEqual(response.status_code, 200)
