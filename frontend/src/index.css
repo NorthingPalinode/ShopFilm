@@ -347,8 +347,20 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 .template-tile-cover .template-tile-custom-cover { object-fit: contain; object-position: center; }
 .aspect-ratio-control button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; white-space: nowrap; }
 .aspect-ratio-control button:disabled { cursor: default; }
-.template-preview[data-wide="true"] { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
-.template-preview[data-wide="true"] .template-preview-cover { width: 100%; }
+/* The cover stage keeps one 9:16 footprint for both ratios, so switching never reflows the layout. */
+.template-preview-frame {
+  position: absolute; inset-inline: 0; top: 50%; height: 100%; translate: 0 -50%;
+  display: grid; place-items: center; overflow: hidden; border-radius: var(--radius-md);
+  transition: height var(--dur-slow) var(--ease-standard), box-shadow var(--dur-slow) var(--ease-standard);
+}
+.template-preview[data-wide="true"] .template-preview-frame { height: 31.640625%; box-shadow: 0 10px 28px color-mix(in srgb, var(--color-ink) 26%, transparent); }
+.template-preview-frame img { animation: template-cover-in var(--dur-slow) var(--ease-standard); }
+.template-preview-cover .template-preview-ambient {
+  inset: -12%; width: 124%; height: 124%; filter: blur(22px) saturate(1.15); opacity: 0;
+  transition: opacity var(--dur-slow) var(--ease-standard);
+}
+.template-preview[data-wide="true"] .template-preview-ambient { opacity: .5; }
+@keyframes template-cover-in { from { opacity: 0; } }
 .template-preview-cover img[data-custom="true"] { object-fit: contain; }
 .template-tile-copy { display: grid; align-content: center; gap: 3px; padding: 10px 12px; overflow-wrap: anywhere; }
 .template-tile-copy small { color: var(--color-muted); font-size: 12px; }
@@ -475,7 +487,6 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
   .studio-template-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
   .studio-template-empty { min-height: 88px; }
   .template-preview { grid-template-columns: minmax(0,1fr); grid-template-areas: "intro" "cover" "facts"; }
-  .template-preview[data-wide="true"] { grid-template-columns: minmax(0,1fr); }
   .template-preview-intro { padding-right: 0; }
   .template-preview-cover { width: min(220px,100%); margin-inline: auto; }
   .template-detail-panel .template-preview-cover { width: min(220px,100%); }

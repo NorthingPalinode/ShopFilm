@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { ArrowRight, Clapperboard, Film, Music, Palette as PaletteIcon, Type, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
-import { aspectCss, DEFAULT_ASPECT_RATIO, goalLabel, templateCover } from "../lib/production";
+import { DEFAULT_ASPECT_RATIO, goalLabel, templateCover } from "../lib/production";
 import type { AspectRatio, FilmTemplate } from "../lib/types";
 import { AspectRatioControl } from "./AspectRatioControl";
 import { Badge, Button, Palette } from "./ui";
@@ -40,10 +40,13 @@ export function TemplatePreview({ template, ratio, onRatioChange, headingId, dia
         {children}
       </div>
     </div>
-    <figure className={clsx("template-preview-cover", dialog && "min-[651px]:mt-10")} style={{ aspectRatio: aspectCss(ratio) }}>
-      {cover
-        ? <img src={cover} data-custom={template.mine} alt={`${template.title}封面`} />
-        : <Film className="size-8 text-muted" aria-label="暂无封面" />}
+    <figure className={clsx("template-preview-cover", dialog && "min-[651px]:mt-10")}>
+      {cover && <img src={cover} className="template-preview-ambient" alt="" aria-hidden="true" />}
+      <div className="template-preview-frame">
+        {cover
+          ? <img key={cover} src={cover} data-custom={template.mine} alt={`${template.title}封面`} />
+          : <Film className="size-8 text-muted" aria-label="暂无封面" />}
+      </div>
     </figure>
     <div className="template-preview-facts">
       <SectionHeading className="studio-panel-title mb-2 flex items-center gap-2 text-lg font-bold"><Clapperboard className="size-4 text-coffee" />镜头结构</SectionHeading>
