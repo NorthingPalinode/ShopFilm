@@ -624,7 +624,9 @@ def recipes_for(brief, has_photo: bool = True, shot_count: int = 4) -> list[Reci
     traits = _traits(brief)
     out = []
     for r in PACKS[pack_for(brief)]:
-        if r.min_shots > shot_count:
+        # A lone syrup drip on an empty cup reads as odd rather than appetizing; brown-sugar drinks
+        # tell the craft with pearls and milk marbling instead. The recipe stays in the library.
+        if r is BROWN_SUGAR_DRIP or r.min_shots > shot_count:
             continue
         if r.needs and r.needs not in traits:
             continue

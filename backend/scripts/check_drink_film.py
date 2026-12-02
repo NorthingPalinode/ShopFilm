@@ -114,7 +114,7 @@ class DrinkChecks(unittest.TestCase):
         b.category = "饮品"
         b.ingredients = ["鲜奶", "珍珠", "黑糖"]
         allowed = shot_recipes.recipes_for(b, shot_count=5)
-        craft = {"brown_sugar_drip", "pearl_drop", "milk_marbling", "milk_tea_ice_drop"}
+        craft = {"pearl_drop", "milk_marbling", "milk_tea_ice_drop"}
         self.assertTrue(shot_recipes.is_milk_tea(b))
         self.assertEqual({r.id for r in allowed if r.id in craft and r.ref_mode == "none"}, craft)
         self.assertEqual(shot_recipes.pack_for(brief("珍珠奶茶蛋糕", "")), "dessert")
