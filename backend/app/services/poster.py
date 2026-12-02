@@ -11,14 +11,14 @@ from ..framing import LANDSCAPE, PORTRAIT
 from .fonts import balanced_wrap, font, serif_font
 from .media import short_hash
 
-COVER_VERSION = 7
+COVER_VERSION = 8
 SIZES = {PORTRAIT: (1080, 1920), "3:4": (1080, 1440), LANDSCAPE: (1920, 1080)}
 INK = (47, 32, 25)
 IVORY = (255, 249, 227)
 
 
-def _fit_text(text: str, size: int, width: int, *, serif: bool = True, rows: int = 1):
-    face = serif_font if serif else font
+def _fit_text(text: str, size: int, width: int, *, serif: bool = True, rows: int = 1, weight: str = "regular"):
+    face = serif_font if serif else (lambda current: font(current, weight))
     for current in range(size, size // 2 - 1, -3):
         f = face(current)
         lines = balanced_wrap(text, f, width)
@@ -54,12 +54,13 @@ def compose(
     if theme == "校园打卡":
         ink, shadow = IVORY, (24, 25, 17, 55)
 
-    def line(text: str, size: int, top: int, *, serif: bool = True, rows: int = 1) -> int:
+    def line(text: str, size: int, top: int, *, serif: bool = True, rows: int = 1, weight: str = "regular") -> int:
         if not text:
             return top
-        face, lines = _fit_text(text, size, width, serif=serif, rows=rows)
+        face, lines = _fit_text(text, size, width, serif=serif, rows=rows, weight=weight)
+        offset = max(1, round(face.size / 28))
         for item in lines:
-            draw.text((x, top + 1), item, fill=shadow, font=face, anchor=anchor)
+            draw.text((x, top + offset), item, fill=shadow, font=face, anchor=anchor)
             draw.text((x, top), item, fill=ink, font=face, anchor=anchor)
             top += round(face.size * 1.17)
         return top
@@ -67,15 +68,33 @@ def compose(
     if theme and theme != headline:
         y = line(theme, 164 if wide else 118 if ratio == "3:4" else 136, y) + 13
     y = line(headline, 124 if wide else 94 if ratio == "3:4" else 105, y, rows=1 if len(headline) <= 8 else 2)
-    if wide and offer:
-        y = line(offer, 35, y + 13, serif=False)
-    if not wide and offer:
-        shop_name = " · ".join(filter(None, (offer, shop_name)))
-    if shop_name or shop_details:
-        y = y + 29 if wide else round(h * (0.902 if shop_name and shop_details else 0.932))
-        ink, shadow = _text_colors(image, (left, y, left + width, min(h, y + 82)), light_limit=164)
-        y = line(shop_name, 31, y, serif=False)
-        line(shop_details, 24, y + 9, serif=False)
+    if wide:
+        if offer:
+            y = line(offer, 64, y + 22, serif=False, weight="bold")
+        if shop_name or shop_details:
+            y += 30
+            ink, shadow = _text_colors(image, (left, y, left + width, min(h, y + 110)), light_limit=164)
+            y = line(shop_name, 46, y, serif=False, weight="medium")
+            line(shop_details, 36, y + 6, serif=False)
+        return image
+
+    # Portrait covers: price, shop and address sit on a soft scrim so they stay legible on light tabletops.
+    sizes = [(offer, 66, "bold", 14), (shop_name, 48, "medium", 8), (shop_details, 38, "regular", 0)]
+    rows = [(text, size, weight, gap) for text, size, weight, gap in sizes if text]
+    if rows:
+        block = sum(round(size * 1.17) + gap for _, size, _, gap in rows)
+        bottom = round(h * 0.955)
+        top = bottom - block
+        fade = top - round(h * 0.16)
+        scrim = Image.new("L", (1, h - fade))
+        for row in range(h - fade):
+            scrim.putpixel((0, row), round(168 * min(1.0, row / max(1, top - fade + 40)) ** 1.6))
+        image.paste((22, 16, 12), (0, fade, w, h), scrim.resize((w, h - fade)))
+        draw = ImageDraw.Draw(image, "RGBA")
+        ink, shadow = IVORY, (16, 12, 9, 140)
+        y = top
+        for text, size, weight, gap in rows:
+            y = line(text, size, y, serif=False, weight=weight) + gap
     return image
 
 
