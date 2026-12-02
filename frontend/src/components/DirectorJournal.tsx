@@ -45,7 +45,7 @@ export function DirectorJournal({ entries, live }: { entries: JournalEntry[]; li
       {!open && (
         <button
           onClick={() => setOpen(true)}
-          className="fixed bottom-6 right-6 z-40 flex items-center gap-2 rounded-full bg-coffee px-4 py-2.5 text-[13px] text-subtle shadow-xl hover:bg-secondary"
+          className="mobile-nav-lift fixed bottom-6 right-6 z-40 flex items-center gap-2 rounded-full bg-coffee px-4 py-2.5 text-[13px] text-subtle shadow-xl hover:bg-secondary"
         >
           <BookOpenText className="size-4" />
           导演手记
@@ -53,7 +53,7 @@ export function DirectorJournal({ entries, live }: { entries: JournalEntry[]; li
         </button>
       )}
       {open && (
-        <aside className="fixed bottom-6 right-6 z-40 flex max-h-[70vh] w-[360px] max-w-[calc(100vw-32px)] flex-col rounded-2xl border border-border-warm bg-surface shadow-2xl">
+        <aside className="mobile-nav-lift fixed bottom-6 right-6 z-40 flex max-h-[70vh] w-[360px] max-w-[calc(100vw-32px)] flex-col rounded-2xl border border-border-warm bg-surface shadow-2xl">
           <div className="flex items-center gap-2 border-b border-border-warm px-4 py-3">
             <BookOpenText className="size-4 text-coffee" />
             <span className="text-sm font-semibold text-coffee">导演手记</span>

@@ -429,16 +429,33 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 }
 @media (max-width: 830px) {
   .studio-shell { display: block; }
-  .studio-rail { position: static; height: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto; overflow: visible; align-items: center; gap: 6px; padding: 8px 13px 0; border-right: 0; border-bottom: 1px solid var(--studio-border); }
+  /* Phones and small tablets get a thumb-reach tab bar; everything fixed to the bottom edge sits above it. */
+  :root { --mobile-nav-h: calc(63px + env(safe-area-inset-bottom, 0px)); }
+  .studio-shell { padding-bottom: var(--mobile-nav-h); }
+  .studio-rail { position: static; height: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto; overflow: visible; align-items: center; gap: 6px; padding: 8px 13px; border-right: 0; border-bottom: 1px solid var(--studio-border); }
   .studio-rail-top { display: contents; }
-  .studio-nav { --studio-nav-row: 40px; --studio-nav-gap: 3px; grid-column: 1 / -1; grid-row: 2; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; margin-top: 0; padding: 0; }
+  .studio-nav {
+    --studio-nav-row: 52px; --studio-nav-gap: 2px;
+    position: fixed; z-index: 45; inset: auto 0 0; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 0;
+    padding: 5px max(8px, env(safe-area-inset-right, 0px)) calc(5px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+    border-top: 1px solid var(--studio-border);
+    background: color-mix(in srgb, var(--studio-paper) 92%, transparent);
+    -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2);
+    box-shadow: 0 -6px 18px color-mix(in srgb, var(--studio-action) 7%, transparent);
+  }
+  .studio-nav-track { inset: 0 max(8px, env(safe-area-inset-right, 0px)) auto max(8px, env(safe-area-inset-left, 0px)); height: 3px; overflow: visible; }
   .studio-nav-indicator {
-    inset: auto auto 0 0; width: calc((100% - 4 * var(--studio-nav-gap)) / 5); height: 3px;
+    inset: 0 auto auto 0; width: calc((100% - 4 * var(--studio-nav-gap)) / 5); height: 3px;
     transform: translateX(calc(var(--active-row) * (100% + var(--studio-nav-gap))));
   }
-  .studio-nav-indicator::before { width: 22px; height: 2px; background: var(--color-on-coffee); }
-  .studio-nav a { justify-content: center; gap: 4px; padding: 0 2px 2px; font-size: 12px; }
-  .studio-nav svg { width: 13px; height: 13px; }
+  .studio-nav-indicator::before { width: 26px; height: 3px; border-radius: 0 0 3px 3px; background: var(--color-coffee); }
+  .studio-nav a { flex-direction: column; justify-content: center; gap: 3px; padding: 0 2px; border: 0; font-size: 11px; font-weight: 600; }
+  .studio-nav a:not([aria-current]):is(:hover, :active) { background: transparent; color: var(--studio-heading); }
+  .studio-nav a[aria-current] { color: var(--studio-action); background: transparent; font-weight: 750; }
+  .studio-nav svg { width: 22px; height: 22px; padding: 3px; box-sizing: content-box; border-radius: 99px; transition: background var(--dur-fast) var(--ease-standard); }
+  .studio-nav a[aria-current] svg { background: color-mix(in srgb, var(--color-coffee) 13%, transparent); }
+  .studio-nav span:not([class]) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .mobile-nav-lift { bottom: calc(1.5rem + var(--mobile-nav-h)) !important; }
   .studio-rail-recent, .studio-nav-count { display: none; }
   .studio-rail-footer { grid-column: 2; grid-row: 1; margin-top: 0; padding: 0; border: 0; }
   .studio-rail-model { min-height: 42px; gap: 5px; padding: 4px 8px 4px 4px; }
@@ -447,7 +464,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 }
 @media (max-width: 767px) {
   .control-menu { position: static; }
-  .control-options { position: fixed; top: auto; bottom: 10px; inset-inline: 12px; width: auto; max-width: none; }
+  .control-options { position: fixed; top: auto; bottom: calc(10px + var(--mobile-nav-h, 0px)); inset-inline: 12px; width: auto; max-width: none; }
 }
 @media (max-width: 760px) {
   .app-width { padding-inline: 13px; }
@@ -459,9 +476,8 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
   .studio-rail-top > a { gap: 6px; }
   .studio-rail-top > a svg { width: 30px; height: 30px; }
 }
-@media (max-width: 520px) {
-  .studio-nav { --studio-nav-row: 46px; }
-  .studio-nav a { flex-direction: column; gap: 2px; font-size: 11px; }
+@media (max-width: 380px) {
+  .studio-nav a { font-size: 10px; letter-spacing: -.02em; }
 }
 @media (max-width: 650px) {
   .studio-edit-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
